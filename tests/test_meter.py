@@ -1,0 +1,347 @@
+"""Tests for a meter that was added."""
+
+from dataclasses import replace
+from datetime import timedelta
+from typing import Any
+
+from conftest import MeterCamera, photo, restart
+from freezegun.api import FrozenDateTimeFactory
+import pytest
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from pytest_homeassistant.components.diagnostics import (
+    get_diagnostics_for_config_entry,
+)
+from pytest_homeassistant.typing import ClientSessionGenerator
+
+from custom_components.automatic_meter_reader.const import DOMAIN
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant, State
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+)
+from homeassistant.util import dt as dt_util
+
+TOTAL = "sensor.water_meter_total"
+READ_NOW = {"entity_id": "button.water_meter_read_now"}
+
+
+def state_of(hass: HomeAssistant, entity_id: str) -> State:
+    """Return the state of an entity."""
+    state = hass.states.get(entity_id)
+    assert state is not None
+    return state
+
+
+async def test_camera_offline(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test that the total is unavailable while the camera is, and comes back."""
+
+    async def next_reading(minutes: int = 10) -> str:
+        freezer.tick(timedelta(minutes=minutes, seconds=1))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        return state_of(hass, TOTAL).state
+
+    assert state_of(hass, TOTAL).state == "955.629"
+    camera.unplug()
+    with pytest.raises(HomeAssistantError, match="Could not read the meter"):
+        await hass.services.async_call("button", "press", READ_NOW, blocking=True)
+    assert await next_reading() == "unavailable"
+    assert state_of(hass, READ_NOW["entity_id"]).state != "unavailable"
+
+    # Another view, so there is nothing to read
+    camera.show(photo("gas_dark"))
+    assert await next_reading(minutes=1) == "955.629"
+    assert state_of(hass, TOTAL).attributes["filter_status"].startswith("rejected")
+    camera.show(photo("water_upright"))
+    assert await next_reading() == "955.629"
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "accepted"
+
+
+@pytest.mark.parametrize("offline", [False, True])
+async def test_not_read_for_a_day(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    offline: bool,
+) -> None:
+    """A restart during an outage must not restart the 24-hour clock."""
+    devices = dr.async_get(hass)
+    [device] = dr.async_entries_for_config_entry(devices, meter.entry_id)
+    devices.async_update_device(device.id, name_by_user="Cellar")
+
+    issue = DOMAIN, f"unread_{meter.entry_id}"
+    if offline:
+        camera.unplug()
+    else:
+        camera.show(photo("gas_dark"))
+
+    async def advance(*, hours: int = 0, minutes: int = 0) -> None:
+        freezer.tick(timedelta(hours=hours, minutes=minutes))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    await advance(hours=1)
+    await hass.config_entries.async_reload(meter.entry_id)
+    await hass.async_block_till_done()
+    await advance(hours=22, minutes=59)
+    assert ir.async_get(hass).async_get_issue(*issue) is None
+    await advance(minutes=1)
+    notice = ir.async_get(hass).async_get_issue(*issue)
+    assert notice is not None
+    assert notice.translation_placeholders == {"meter": "Cellar"}
+
+    camera.show(photo("water_upright"))
+    await advance(minutes=11)
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "accepted"
+    assert ir.async_get(hass).async_get_issue(*issue) is None
+
+
+async def test_overdue_at_startup(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """An already overdue meter does not get another day when starting offline."""
+    await hass.config_entries.async_unload(meter.entry_id)
+    camera.unplug()
+    freezer.tick(timedelta(hours=25))
+    await hass.config_entries.async_setup(meter.entry_id)
+    await hass.async_block_till_done()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"unread_{meter.entry_id}")
+
+
+async def test_restart(hass: HomeAssistant, meter: MockConfigEntry) -> None:
+    """Test that a meter goes on from its last total, and does not count down."""
+    await restart(hass, meter, 1200)
+    assert state_of(hass, TOTAL).state == "1200.0"
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_regression"
+    assert state_of(hass, TOTAL).attributes["raw_measurement"] == "955.629"
+
+
+async def test_jump_and_restart(
+    hass: HomeAssistant, meter: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """Test that a higher limit accepts a jump, and a restart does not."""
+    await restart(hass, meter, 950)
+    freezer.tick(timedelta(hours=2))
+    await hass.config_entries.async_reload(meter.entry_id)
+    await hass.async_block_till_done()
+    assert state_of(hass, TOTAL).state == "950.0"
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_jump"
+
+    options = {"max_increase_per_hour": 100}
+    hass.config_entries.async_update_entry(meter, options=options)
+    await hass.async_block_till_done()
+    assert state_of(hass, TOTAL).state == "955.629"
+
+
+async def test_parked_wheel(
+    hass: HomeAssistant, meter: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """Test that a wheel resting between two digits is not reported as unread."""
+    freezer.tick(timedelta(hours=1))
+    coordinator = meter.runtime_data
+    coordinator.taken_at = dt_util.utcnow()
+    coordinator.async_set_updated_data(
+        replace(coordinator.data, digits="009556x9", value=None)
+    )
+    attributes = state_of(hass, TOTAL).attributes
+    assert attributes["filter_status"] == "accepted"
+    assert attributes["last_valid_reading"] == attributes["last_capture"]
+
+
+async def test_pictures(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+) -> None:
+    """Test the diagnostic picture entity, including the alignment-failure fallback."""
+    client = await hass_client()
+    response = await client.get("/api/image_proxy/image.water_meter_picture")
+    assert response.status == 200
+    good_size = len(await response.read())
+    assert good_size > 1000
+
+    # When alignment fails, the picture entity shows the full view with register outline
+    camera.show(photo("gas_dark"))
+    await hass.services.async_call("button", "press", READ_NOW, blocking=True)
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_alignment"
+    response = await client.get("/api/image_proxy/image.water_meter_picture")
+    assert response.status == 200
+    assert len(await response.read()) > good_size
+
+
+async def test_diagnostics(
+    hass: HomeAssistant, meter: MockConfigEntry, hass_client: ClientSessionGenerator
+) -> None:
+    """Test that the diagnostics have no picture. It can show a serial number."""
+    diagnostics = await get_diagnostics_for_config_entry(hass, hass_client, meter)
+    assert isinstance(last_reading := diagnostics["last_reading"], dict)
+    assert isinstance(calibration := diagnostics["calibration"], dict)
+    assert last_reading["digits"] == "00955629"
+    assert last_reading["picture"] == "**REDACTED**"
+    assert calibration["picture"] == "**REDACTED**"
+
+
+async def test_device(
+    hass: HomeAssistant, camera: MeterCamera, meter: MockConfigEntry
+) -> None:
+    """Test that a meter is a device, and linked to the device of its camera."""
+    devices, entities = dr.async_get(hass), er.async_get(hass)
+    whole = devices.async_get(camera.device_id)
+    assert whole is not None
+    part = devices.async_get_or_create_child(
+        config_entry_id=whole.config_entry_id,
+        identifiers={("test", "eye")},
+        parent_device_id=whole.id,
+    )
+    for camera_device_id, linked_to in (
+        (whole.id, whole.id),
+        (part.id, whole.id),
+        (None, None),
+    ):
+        entities.async_update_entity(camera.entity_id, device_id=camera_device_id)
+        await hass.config_entries.async_reload(meter.entry_id)
+        [device] = dr.async_entries_for_config_entry(devices, meter.entry_id)
+        assert device.name == "Water meter"
+        assert device.via_device_id == linked_to
+        total = entities.async_get(TOTAL)
+        assert total is not None
+        assert total.device_id == device.id
+
+
+async def test_quality_sensors(hass: HomeAssistant, meter: MockConfigEntry) -> None:
+    """Test sensor attributes, unrecorded fields, and the confidence sensor."""
+    total = state_of(hass, TOTAL)
+    assert total.state_info is not None
+    unrecorded = total.state_info["unrecorded_attributes"]
+    assert {
+        "raw_measurement",
+        "digit_confidences",
+        "last_capture",
+        "last_valid_reading",
+    } <= unrecorded
+    assert "filter_status" not in unrecorded
+    confidences = total.attributes["digit_confidences"]
+    assert len(confidences) == 8
+    assert all(90 <= value <= 100 for value in confidences)
+
+    registry = er.async_get(hass)
+    entity = registry.async_get("sensor.water_meter_confidence")
+    assert entity is not None
+    assert entity.disabled
+
+    registry.async_update_entity(entity.entity_id, disabled_by=None)
+    await hass.config_entries.async_reload(meter.entry_id)
+    await hass.async_block_till_done()
+    confidence = state_of(hass, "sensor.water_meter_confidence")
+    assert float(confidence.state) == min(confidences[:-1])
+    assert confidence.attributes["digit_confidences"] == confidences
+    assert confidence.state_info is not None
+    assert "digit_confidences" in confidence.state_info["unrecorded_attributes"]
+
+
+async def test_remove(
+    hass: HomeAssistant, meter: MockConfigEntry, hass_storage: dict[str, Any]
+) -> None:
+    """Test that a removed meter leaves nothing behind."""
+    assert f"{DOMAIN}.{meter.entry_id}" in hass_storage
+    await hass.config_entries.async_remove(meter.entry_id)
+    await hass.async_block_till_done()
+    assert f"{DOMAIN}.{meter.entry_id}" not in hass_storage
+    assert hass.states.get(TOTAL) is None
+
+
+async def test_problems_at_the_start(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    hass_storage: dict[str, Any],
+    hass_client: ClientSessionGenerator,
+) -> None:
+    """Test starting without the camera, and without the calibration."""
+    await hass.config_entries.async_unload(meter.entry_id)
+    camera.unplug()
+    await hass.config_entries.async_setup(meter.entry_id)
+    assert meter.state is ConfigEntryState.LOADED
+    assert state_of(hass, TOTAL).state == "unavailable"
+    diagnostics = await get_diagnostics_for_config_entry(hass, hass_client, meter)
+    assert diagnostics["last_reading"] is None
+
+    del hass_storage[f"{DOMAIN}.{meter.entry_id}"]
+    await hass.config_entries.async_reload(meter.entry_id)
+    assert meter.state is ConfigEntryState.SETUP_ERROR
+
+
+async def test_renamed(hass: HomeAssistant, meter: MockConfigEntry) -> None:
+    """Test that the device follows when the meter is renamed."""
+    hass.config_entries.async_update_entry(meter, title="Garden")
+    await hass.async_block_till_done()
+    assert state_of(hass, TOTAL).name == "Garden Total"
+    assert state_of(hass, TOTAL).state == "955.629"
+
+
+async def test_new_entity_id(hass: HomeAssistant, meter: MockConfigEntry) -> None:
+    """Test that the total does not revert to the confirmed value after rename."""
+    data = {**meter.data, "total": 955.0}
+    hass.config_entries.async_update_entry(meter, data=data)
+    await hass.async_block_till_done()
+    assert state_of(hass, TOTAL).state == "955.629"
+    er.async_get(hass).async_update_entity(TOTAL, new_entity_id="sensor.cellar")
+    await hass.async_block_till_done()
+    assert state_of(hass, "sensor.cellar").state == "955.629"
+
+
+async def test_polling_disabled(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test turning automatic readings off (0 min) while Read now still works."""
+    camera.unplug()
+    hass.config_entries.async_update_entry(meter, options={"update_interval": 0})
+    await hass.async_block_till_done()
+    assert meter.runtime_data.update_interval is None
+    assert state_of(hass, TOTAL).state == "955.629"
+
+    # Neither starting nor advancing time takes a photo
+    camera.show(photo("gas_dark"))
+    freezer.tick(timedelta(hours=2))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "last_capture" not in state_of(hass, TOTAL).attributes
+
+    # Manual Read now still captures and reads immediately
+    await hass.services.async_call("button", "press", READ_NOW, blocking=True)
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_alignment"
+    freezer.tick(timedelta(hours=25))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert (
+        ir.async_get(hass).async_get_issue(DOMAIN, f"unread_{meter.entry_id}") is None
+    )
+
+
+async def test_camera_renamed(
+    hass: HomeAssistant, camera: MeterCamera, meter: MockConfigEntry
+) -> None:
+    """Test that a meter follows its camera to a new entity ID."""
+    er.async_get(hass).async_update_entity(
+        camera.entity_id, new_entity_id="camera.cellar"
+    )
+    await hass.async_block_till_done()
+    assert meter.data["camera"] == "camera.cellar"
+    assert meter.state is ConfigEntryState.LOADED
+    assert state_of(hass, TOTAL).state == "955.629"
