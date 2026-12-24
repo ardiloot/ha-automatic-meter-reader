@@ -1,0 +1,98 @@
+"""Coordinator that takes a picture of a meter and reads it."""
+
+from datetime import datetime, timedelta
+from typing import override
+
+from homeassistant.components.camera import async_get_image
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.update_coordinator import (
+    DataUpdateCoordinator,
+    UpdateFailed,
+    UpdateFailedUnreachable,
+)
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CAPTURE_TIMEOUT,
+    CONF_CAMERA,
+    CONF_MIN_CONFIDENCE,
+    DEFAULT_MIN_CONFIDENCE,
+    DOMAIN,
+    LOGGER,
+    RETRY_AFTER,
+    update_interval_minutes,
+)
+from .engine.reader import Calibration, Reader, Reading
+
+type AutomaticMeterReaderConfigEntry = ConfigEntry[AutomaticMeterReaderCoordinator]
+
+
+class AutomaticMeterReaderCoordinator(DataUpdateCoordinator[Reading]):
+    """Take a picture of one meter and read it."""
+
+    config_entry: AutomaticMeterReaderConfigEntry
+    taken_at: datetime | None = None
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: AutomaticMeterReaderConfigEntry,
+        calibration: Calibration,
+        confirmed_total: float | None,
+    ) -> None:
+        """Initialize the coordinator."""
+        minutes = update_interval_minutes(entry.data, entry.options)
+        super().__init__(
+            hass,
+            LOGGER,
+            config_entry=entry,
+            name=entry.title,
+            update_interval=timedelta(minutes=minutes) if minutes > 0 else None,
+        )
+        self.calibration = calibration
+        self.confirmed_total = confirmed_total
+        self.min_confidence: float = (
+            entry.options.get(CONF_MIN_CONFIDENCE, DEFAULT_MIN_CONFIDENCE) / 100
+        )
+        self._reader = Reader(calibration, self.min_confidence)
+
+    @override
+    async def _async_update_data(self) -> Reading:
+        """Take a picture and read it."""
+        camera = self.config_entry.data[CONF_CAMERA]
+        retry_after = RETRY_AFTER if self.update_interval is not None else None
+        try:
+            image = await async_get_image(self.hass, camera, CAPTURE_TIMEOUT)
+        except HomeAssistantError as err:
+            raise UpdateFailedUnreachable(
+                translation_domain=DOMAIN,
+                translation_key="camera_failed",
+                translation_placeholders={"camera": camera, "error": str(err)},
+                retry_after=retry_after,
+            ) from err
+        taken_at = dt_util.utcnow()
+        try:
+            reading = await self.hass.async_add_executor_job(
+                self._reader.read, image.content
+            )
+        except (OSError, ValueError) as err:
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="reading_failed",
+                translation_placeholders={"error": str(err)},
+                retry_after=retry_after,
+            ) from err
+        self.taken_at = taken_at
+        return reading
+
+    async def async_read_now(self) -> None:
+        """Read the meter now, and raise if that fails."""
+        await self.async_refresh()
+        if not self.last_update_success:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="read_now_failed",
+                translation_placeholders={"error": str(self.last_exception)},
+            ) from self.last_exception

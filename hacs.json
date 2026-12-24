@@ -1,7 +1,4 @@
-
 {
-    "name": "Automatic Meter Reader",
-    "content_in_root": false,
-    "homeassistant": "2022.11.0",
-    "render_readme": true
+  "name": "Automatic Meter Reader",
+  "homeassistant": "2026.12.0"
 }

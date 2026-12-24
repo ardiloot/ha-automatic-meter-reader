@@ -1,0 +1,154 @@
+# ESP32-CAM (AI-Thinker) that takes pictures of a meter with its own flash.
+# Needs ESPHome 2026.12 or newer, and wifi_ssid and wifi_password in secrets.yaml.
+
+substitutions:
+  name: meter-camera
+  friendly_name: "Meter camera"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: -100
+    then:
+      # The camera corrects for the lens it is sold with. With a wide-angle lens, or
+      # this close to the meter, that washes out the digits.
+      - lambda: |-
+          if (sensor_t *s = esp_camera_sensor_get(); s != nullptr) {
+            s->set_lenc(s, 0);
+            s->set_bpc(s, 1);
+          }
+
+esp32:
+  board: esp32cam
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      # Keep camera DMA off Core 0 (Wi-Fi) to avoid horizontal line glitches
+      CONFIG_CAMERA_CORE0: "n"
+      CONFIG_CAMERA_CORE1: "y"
+
+psram:
+  mode: quad
+  speed: 40MHz
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+logger:
+
+api:
+  # Home Assistant sets the key when you add the device
+  encryption:
+
+ota:
+  - platform: esphome
+
+i2c:
+  id: camera_i2c
+  sda: GPIO26
+  scl: GPIO27
+  scan: false
+
+esp32_camera:
+  name: "Camera"
+  external_clock:
+    pin: GPIO0
+    # 10 MHz cuts PCLK/PSRAM bus pressure and keeps row readout well below the flash PWM
+    frequency: 10MHz
+  i2c_id: camera_i2c
+  data_pins: [GPIO5, GPIO18, GPIO19, GPIO21, GPIO36, GPIO39, GPIO34, GPIO35]
+  vsync_pin: GPIO25
+  href_pin: GPIO23
+  pixel_clock_pin: GPIO22
+  power_down_pin: GPIO32
+  resolution: 800x600
+  jpeg_quality: 10
+  # In the dark, automatic white balance starts with a green picture
+  wb_mode: sunny
+  vertical_flip: true
+  horizontal_mirror: false
+  idle_framerate: 0 fps
+  # Time for the camera to get used to the flash
+  capture_delay: 3s
+  on_capture_start:
+    - script.execute: flash_on
+  on_capture_end:
+    - if:
+        condition:
+          lambda: "return !id(streaming);"
+        then:
+          - output.turn_off: flash
+  on_stream_start:
+    - if:
+        condition:
+          lambda: "return !id(streaming);"
+        then:
+          - globals.set:
+              id: streaming
+              value: "true"
+          - script.execute: stream_flash
+  on_stream_stop:
+    - globals.set:
+        id: streaming
+        value: "false"
+    - script.stop: stream_flash
+    - output.turn_off: flash
+
+globals:
+  - id: streaming
+    type: bool
+    initial_value: "false"
+
+output:
+  - platform: ledc
+    id: flash
+    pin: GPIO4
+    # 78 kHz (10-bit) stays well above OV2640 row readout to prevent Bayer color banding
+    frequency: 78000Hz
+    channel: 2
+
+number:
+  - platform: template
+    id: flash_brightness
+    name: "Flash brightness"
+    icon: mdi:brightness-6
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_value: 20
+    min_value: 0
+    max_value: 100
+    step: 1
+    unit_of_measurement: "%"
+    on_value:
+      - if:
+          condition:
+            script.is_running: stream_flash
+          then:
+            - script.execute: flash_on
+
+script:
+  - id: flash_on
+    then:
+      - output.set_level:
+          id: flash
+          level: !lambda "return id(flash_brightness).state / 100.0f;"
+  - id: stream_flash
+    # Safety limit so a forgotten live view cannot leave the flash on forever.
+    then:
+      - script.execute: flash_on
+      - delay: 5min
+      - output.turn_off: flash
+
+sensor:
+  - platform: wifi_signal
+    name: "Wi-Fi signal"
+    entity_category: diagnostic
+    update_interval: 60s
+
+button:
+  - platform: restart
+    name: "Restart"
+    entity_category: config
