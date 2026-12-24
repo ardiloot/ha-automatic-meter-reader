@@ -1,131 +1,253 @@
-import os
-import cv2
-import logging
-import urllib.request
-import voluptuous as vol
-from shutil import copyfile
-from time import sleep, time
-from datetime import timedelta, datetime
+"""Sensors for the Automatic Meter Reader integration."""
 
-from automatic_meter_reader import AutomaticMeterReader
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, override
 
-import homeassistant.helpers.config_validation as cv
-from homeassistant.components.sensor import SensorEntity
-from homeassistant.components.sensor import PLATFORM_SCHEMA, SensorStateClass
-from homeassistant.const import CONF_NAME, CONF_UNIT_OF_MEASUREMENT, CONF_DEVICE_CLASS
-
-_LOGGER = logging.getLogger(__name__)
-
-CONF_CAMERA_MODEL = "camera_model"
-CONF_METER_MODEL = "meter_model"
-CONF_IMAGE_URL = "image_url"
-CONF_CAPTURE_SERVICE = "capture_service"
-
-def setup_platform(hass, config, add_entities, discovery_info=None):
-    _LOGGER.info(str(config))
-    add_entities([UtilityMeter(config)])
-
-SCAN_INTERVAL = timedelta(minutes=10)
-PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
-    {
-        vol.Required(CONF_NAME): cv.string,
-        vol.Required(CONF_UNIT_OF_MEASUREMENT, default="m³"): cv.string,
-        vol.Required(CONF_DEVICE_CLASS, default="water"): cv.string,
-        vol.Required(CONF_CAMERA_MODEL): cv.string,
-        vol.Required(CONF_METER_MODEL): cv.string,
-        vol.Required(CONF_IMAGE_URL): cv.string,
-        vol.Required(CONF_CAPTURE_SERVICE): cv.string,
-    }
+from homeassistant.components.sensor import (
+    RestoreSensor,
+    SensorEntity,
+    SensorExtraStoredData,
+    SensorStateClass,
 )
+from homeassistant.const import CONF_UNIT_OF_MEASUREMENT, PERCENTAGE, EntityCategory
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.util import dt as dt_util
 
-class UtilityMeter(SensorEntity):
+from .const import (
+    CONF_MAX_INCREASE_PER_HOUR,
+    CONF_METER_TYPE,
+    DOMAIN,
+    HELP_URL,
+    LOGGER,
+    METER_TYPES,
+    UNREAD_LIMIT,
+)
+from .coordinator import (
+    AutomaticMeterReaderConfigEntry,
+    AutomaticMeterReaderCoordinator,
+)
+from .engine.filter import ReadingFilter
+from .entity import MeterEntity
 
-    def __init__(self, config):
-        self._state = None
-        self._name = config[CONF_NAME]
-        self._unit_of_measurement = config[CONF_UNIT_OF_MEASUREMENT]
-        self._device_class = config[CONF_DEVICE_CLASS]
-        self._image_url = config[CONF_IMAGE_URL]
-        self._cature_service = config[CONF_CAPTURE_SERVICE]
-        self._amr = AutomaticMeterReader(config[CONF_CAMERA_MODEL], config[CONF_METER_MODEL])
+# The coordinator reads the meter, so updates need no limit
+PARALLEL_UPDATES = 0
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: AutomaticMeterReaderConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Set up the sensors of a meter."""
+    coordinator = entry.runtime_data
+    async_add_entities(
+        [MeterTotalSensor(coordinator), MeterConfidenceSensor(coordinator)]
+    )
+
+
+@dataclass
+class _TotalData(SensorExtraStoredData):
+    """Keep what the filter needs to go on after a restart."""
+
+    last_valid_reading: datetime | None
+    jump: tuple[float, datetime] | None
+
+    @override
+    def as_dict(self) -> dict[str, Any]:
+        data = super().as_dict()
+        if self.last_valid_reading:
+            data["last_valid_reading"] = self.last_valid_reading.isoformat()
+        if self.jump:
+            data["jump"] = self.jump[0], self.jump[1].isoformat()
+        return data
+
+
+class MeterTotalSensor(MeterEntity, RestoreSensor):
+    """The total on the counter of the meter."""
+
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _unrecorded_attributes = frozenset(
+        {
+            "raw_measurement",
+            "digit_confidences",
+            "last_capture",
+            "last_valid_reading",
+        }
+    )
+
+    def __init__(self, coordinator: AutomaticMeterReaderCoordinator) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, "total")
+        entry, decimals = coordinator.config_entry, coordinator.calibration.decimals
+        meter_type = METER_TYPES[entry.data[CONF_METER_TYPE]]
+        unit = entry.data[CONF_UNIT_OF_MEASUREMENT]
+        self._attr_device_class = meter_type.device_class
+        self._attr_native_unit_of_measurement = unit
+        self._attr_suggested_display_precision = decimals
+        self._filter = ReadingFilter(
+            min_confidence=coordinator.min_confidence,
+            max_increase_per_hour=entry.options.get(CONF_MAX_INCREASE_PER_HOUR)
+            or meter_type.max_increase_per_hour(unit),
+            decimals=decimals,
+        )
+        self._accepted_at: datetime | None = None
+        self._cancel_deadline: CALLBACK_TYPE | None = None
 
     @property
-    def name(self):
-        return self._name
-
-    @property
-    def state(self):
-        return self._state
-
-    @property
-    def unit_of_measurement(self):
-        return self._unit_of_measurement
-
-    @property
-    def force_update(self):
-        return True
-
-    @property
-    def state_class(self):
-        return SensorStateClass.TOTAL_INCREASING
-
-    @property
-    def device_class(self):
-        return self._device_class
-
-    def update(self):
-        _LOGGER.info("Utility meter update (%s)..." % (self._name))
-        output_path = os.path.join(self.hass.config.path(), "automatic_meter_readings", self._name)
-        _LOGGER.info("Output path: %s" % (output_path))
-        if not os.path.isdir(output_path):
-            os.makedirs(output_path, exist_ok=True)
-
-        # Get new image
-        _LOGGER.info("Take image...")
-        service_component, service_name = self._cature_service.split(".")
-        self.hass.services.call(service_component, service_name,
-            {"flash_duration_ms": 3000, "flash_intensity": 25},
-            blocking=True,
+    @override
+    def extra_restore_state_data(self) -> _TotalData:
+        """Restore the total and its age together."""
+        return _TotalData(
+            self.native_value,
+            self.native_unit_of_measurement,
+            self._accepted_at,
+            self._filter.jump,
         )
 
-        # Sleep
-        _LOGGER.info("Sleep...")
-        sleep(5.0)
+    @override
+    async def async_added_to_hass(self) -> None:
+        """Continue from the last total, or from what was confirmed in the dialog."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self._cancel_notice)
+        extra = await self.async_get_last_extra_data()
+        data = extra.as_dict() if extra else {}
+        last = SensorExtraStoredData.from_dict(data)
+        if (
+            last is not None
+            and isinstance(last.native_value, (int, float))
+            and last.native_unit_of_measurement == self.native_unit_of_measurement
+        ):
+            timestamp = data.get("last_valid_reading")
+            if isinstance(timestamp, str) and (
+                parsed := dt_util.parse_datetime(timestamp)
+            ):
+                self._accepted_at = dt_util.as_utc(parsed)
+            self._filter.set(float(last.native_value), self._accepted_at)
+            if (
+                isinstance(jump := data.get("jump"), (list, tuple))
+                and len(jump) == 2
+                and isinstance(jump[0], (int, float))
+                and isinstance(jump[1], str)
+                and (jump_at := dt_util.parse_datetime(jump[1]))
+            ):
+                self._filter.jump = float(jump[0]), dt_util.as_utc(jump_at)
+        if self.coordinator.confirmed_total is not None:
+            self._accepted_at = now = dt_util.utcnow()
+            # The photo in the dialog can be a while old
+            self._filter.confirm(
+                self.coordinator.confirmed_total, now - timedelta(hours=1)
+            )
+            # Only once. The sensor is added again when its entity ID changes.
+            self.coordinator.confirmed_total = None
+        self._attr_native_value = self._filter.value
+        self._evaluate()
 
-        # Download
-        _LOGGER.info("Download(%s)..." % (self._image_url))
-        stamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_file = os.path.join(output_path, "%s_%s.jpg" % (self._name, stamp_str))
-        timer_start = time()
-        with urllib.request.urlopen(self._image_url) as r:
-            img = r.read()
-        _LOGGER.info("Image (%d) downloaded in %.3fs" % (len(img), time() - timer_start))
+    @callback
+    @override
+    def _handle_coordinator_update(self) -> None:
+        """Handle a new reading."""
+        self._evaluate()
+        super()._handle_coordinator_update()
 
-        # Save
-        timer_start = time()
-        with open(output_file, "wb") as f:
-            f.write(img)
-        _LOGGER.info("Save image done in %.3fs" % (time() - timer_start))
+    def _evaluate(self) -> None:
+        """Take over the last reading, or keep the total when it cannot be right."""
+        reading, taken_at = self.coordinator.data_or_none, self.coordinator.taken_at
+        if not self.coordinator.last_update_success or not reading or not taken_at:
+            self._update_notice(False)
+            return
+        status = self._filter.evaluate(reading, taken_at)
+        accepted = status == "accepted"
+        if accepted:
+            self._accepted_at = taken_at
+        LOGGER.debug("%s: read %s, %s", self.coordinator.name, reading.text, status)
+        self._update_notice(accepted)
+        accepted_at = self._accepted_at
+        self._attr_native_value = self._filter.value
+        self._attr_extra_state_attributes = {
+            "filter_status": status,
+            "raw_measurement": reading.text,
+            "digit_confidences": [round(c * 100, 1) for c in reading.confidences],
+            "last_capture": taken_at.isoformat(),
+            "last_valid_reading": accepted_at.isoformat() if accepted_at else None,
+        }
 
-        # Get reading
-        timer_start = time()
-        img = cv2.imread(output_file)
-        _LOGGER.info("Imread done in %.3fs" % (time() - timer_start))
+    def _cancel_notice(self) -> None:
+        if self._cancel_deadline:
+            self._cancel_deadline()
+            self._cancel_deadline = None
 
-        # Readout
-        timer_start = time()
-        self._amr.readout(img)
-        _LOGGER.info("Readout done in %.3fs" % (time() - timer_start))
+    def _update_notice(self, accepted: bool) -> None:
+        entry = self.coordinator.config_entry
+        if (
+            accepted
+            or self.coordinator.update_interval is None
+            or entry.pref_disable_polling
+        ):
+            self._cancel_notice()
+            ir.async_delete_issue(self.hass, DOMAIN, f"unread_{entry.entry_id}")
+        elif not self._cancel_deadline:
+            # Consecutive camera failures do not trigger coordinator listeners.
+            now = dt_util.utcnow()
+            deadline = (self._accepted_at or now) + UNREAD_LIMIT
+            if deadline <= now:
+                self._notify_unread(now)
+                return
+            self._cancel_deadline = async_track_point_in_utc_time(
+                self.hass, self._notify_unread, deadline
+            )
 
-        # Write debug image
-        timer_start = time()
-        debug_path = os.path.join(self.hass.config.path(), "www")
-        if not os.path.isdir(debug_path):
-            os.makedirs(debug_path, exist_ok=True)
-        output_debug_file = os.path.join(debug_path, "%s.jpg" % (self._name))
-        cv2.imwrite(output_debug_file, self._amr.img_debug, [int(cv2.IMWRITE_JPEG_QUALITY), 50])
-        _LOGGER.info("Save debug img done in %.3fs" % (time() - timer_start))
+    @callback
+    def _notify_unread(self, _now: datetime) -> None:
+        entry = self.coordinator.config_entry
+        # The entry keeps its title when you rename the device
+        renamed = self.device_entry.name_by_user if self.device_entry else None
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            f"unread_{entry.entry_id}",
+            config_entry_id=entry.entry_id,
+            is_fixable=False,
+            learn_more_url=HELP_URL,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="unread",
+            translation_placeholders={"meter": renamed or entry.title},
+        )
 
-        # Update state
-        self._state = self._amr.measurement
-        _LOGGER.info("Utility meter update done. (%s, %s)" % (self._name, self._amr.measurement))
+
+class MeterConfidenceSensor(MeterEntity, SensorEntity):
+    """Lowest digit confidence of the last reading."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+    _unrecorded_attributes = frozenset({"digit_confidences"})
+
+    def __init__(self, coordinator: AutomaticMeterReaderCoordinator) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, "confidence")
+        self._refresh()
+
+    @callback
+    @override
+    def _handle_coordinator_update(self) -> None:
+        """Handle a new reading."""
+        self._refresh()
+        super()._handle_coordinator_update()
+
+    def _refresh(self) -> None:
+        """Update confidence values from the latest reading."""
+        reading = self.coordinator.data_or_none
+        self._attr_native_value = (
+            round(reading.confidence * 100, 1) if reading else None
+        )
+        self._attr_extra_state_attributes = (
+            {"digit_confidences": [round(c * 100, 1) for c in reading.confidences]}
+            if reading
+            else {}
+        )

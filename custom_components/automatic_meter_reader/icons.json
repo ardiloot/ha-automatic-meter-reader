@@ -1,0 +1,14 @@
+{
+  "entity": {
+    "button": {
+      "read_now": {
+        "default": "mdi:camera-iris"
+      }
+    },
+    "sensor": {
+      "confidence": {
+        "default": "mdi:check-decagram"
+      }
+    }
+  }
+}
