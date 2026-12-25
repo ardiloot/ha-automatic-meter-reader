@@ -16,6 +16,7 @@ from .geometry import (
     rectified_layout,
     rotate_clockwise,
     to_corners,
+    transform_points,
     warp,
 )
 from .picture import Picture, decode, encode, straighten
@@ -24,6 +25,7 @@ from .recognizer import NOT_A_DIGIT, READABLE, STILL, SURE, Floats, get_recogniz
 type Color = tuple[int, int, int]
 
 GREEN, RED, YELLOW = (0, 220, 80), (255, 80, 60), (255, 193, 7)
+BLUE = (3, 169, 244)  # Where the digits were during setup
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -79,6 +81,7 @@ def _recognize(
     decimals: int,
     readable: float,
     alignment: float,
+    before: Corners | None = None,
     fallback: Picture | None = None,
 ) -> Reading:
     """Run digit recognition on a rectified register and build the diagnostic image."""
@@ -97,7 +100,7 @@ def _recognize(
     diagnostic = (
         fallback
         if fallback is not None
-        else _annotate(rectified, boxes, digits, colors)
+        else _annotate(rectified, boxes, digits, colors, before)
     )
     return Reading(
         digits=digits,
@@ -148,26 +151,30 @@ class Reader:
             cal.decimals,
             self._readable,
             alignment,
+            before=to_corners(transform_points(np.linalg.inv(matrix), cal.corners)),
             fallback=fallback,
         )
 
 
 def _outline_fallback(flat: Picture, corners: Corners, rot90: int) -> Picture:
-    """Show the full picture with the last register outline when alignment fails."""
+    """Show the full picture with the register during setup when alignment fails."""
     image = Image.fromarray(np.ascontiguousarray(flat))
-    draw = ImageDraw.Draw(image)
-    pts = [tuple(pt) for pt in corners] + [tuple(corners[0])]
-    draw.line(pts, fill="black", width=6)
-    draw.line(pts, fill=RED, width=3)
+    ImageDraw.Draw(image).polygon(corners, outline=BLUE, width=4)
     return rotate_clockwise(np.asarray(image), rot90)
 
 
 def _annotate(
-    picture: Picture, boxes: Floats, digits: str, colors: list[Color]
+    picture: Picture,
+    boxes: Floats,
+    digits: str,
+    colors: list[Color],
+    before: Corners | None,
 ) -> Picture:
     """Draw clear digit boxes and recognized digits on the rectified register."""
     image = Image.fromarray(np.ascontiguousarray(picture))
     draw = ImageDraw.Draw(image)
+    if before:
+        draw.polygon(before, outline=BLUE, width=2)
     for (x, y, width, height), digit, color in zip(
         boxes.tolist(), digits, colors, strict=True
     ):

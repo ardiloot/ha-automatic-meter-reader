@@ -89,7 +89,7 @@ Select **Reconfigure** in the `⋮` menu to take a new photo and repeat the setu
 
 **The total stays the same.** An unclear or impossible reading never changes the total. If you use automatic readings, a notice appears in **Settings** after 24 hours without a good one.
 
-First look at **Picture** on the device page. If the boxes are not on the digits, or you see the whole photo, the camera moved: select **Reconfigure**.
+First look at **Picture** on the device page. The blue line shows where the digits were during setup. If the boxes are not on the digits, or you see the whole photo, the camera moved too far: select **Reconfigure**.
 
 The `filter_status` attribute of **Total** gives the exact reason:
 

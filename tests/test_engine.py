@@ -250,6 +250,17 @@ def test_light_changed() -> None:
     assert reading.confidence > 0.9
 
 
+def test_picture_shows_the_move() -> None:
+    """Test the blue line where the digits were, after the meter moved down."""
+    moved = Image.fromarray(load("water_upright")).rotate(0, translate=(0, 25))
+    picture = decode(straight_reader().read(encode(np.asarray(moved))).picture)
+    red, _, blue = np.moveaxis(picture.astype(int), -1, 0)
+    line = np.nonzero(blue - red > 100)[0]
+    assert len(line) > 100
+    # The digits are always in the middle
+    assert line.mean() < len(picture) / 2 - 20
+
+
 def test_other_view_and_fallback_picture() -> None:
     """Test unrelated views fail alignment and produce the full-picture fallback."""
     picture, reader = load("water_upright"), reader_for("water_upright")
