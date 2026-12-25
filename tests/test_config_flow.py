@@ -489,6 +489,7 @@ async def test_options(hass: HomeAssistant, meter: MockConfigEntry) -> None:
         "update_interval": 0,
         "min_confidence": 75,
         "max_increase_per_hour": 3.0,
+        "save_photos": False,
     }
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], options

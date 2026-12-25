@@ -82,6 +82,7 @@ Select the **gear icon** of a meter to change these options:
 | **Read every** | 10 minutes | With 0, the meter is only read when you or an automation press **Read now**. |
 | **Minimum confidence** | 85 % | Digits that are less clear are ignored. |
 | **Maximum use per hour** | 5 m³ of water, 10 m³ of gas, or 50 kWh | Larger jumps are ignored. |
+| **Save photos** | Off | Keeps every photo in your media folder, under `automatic_meter_reader`. The photos of a day become one zip file. An ESP32-CAM needs about 2 GB per year, and nothing is deleted automatically. |
 
 Select **Reconfigure** in the `⋮` menu to take a new photo and repeat the setup. Do this when the meter was replaced or the camera moved a lot. Small movements are corrected automatically.
 
@@ -112,7 +113,7 @@ Still stuck? [Open an issue](https://github.com/ardiloot/ha-automatic-meter-read
 
 ## Remove
 
-Delete the meter in **Settings** > **Devices & services** > **Automatic Meter Reader**, then uninstall the integration.
+Delete the meter in **Settings** > **Devices & services** > **Automatic Meter Reader**, then uninstall the integration. Saved photos stay in the media folder.
 
 ## Development
 

@@ -54,12 +54,14 @@
         "data": {
           "update_interval": "Read every",
           "min_confidence": "Minimum confidence",
-          "max_increase_per_hour": "Maximum use per hour"
+          "max_increase_per_hour": "Maximum use per hour",
+          "save_photos": "Save photos"
         },
         "data_description": {
           "update_interval": "Minutes between automatic readings. Set to 0 to turn off automatic readings.",
           "min_confidence": "Ignore unclear digits below this.",
-          "max_increase_per_hour": "Ignore jumps larger than this."
+          "max_increase_per_hour": "Ignore jumps larger than this.",
+          "save_photos": "Keep every photo in the media folder, as one zip file per day. An ESP32-CAM needs about 2 GB per year."
         }
       }
     }

@@ -1,6 +1,7 @@
 """Coordinator that takes a picture of a meter and reads it."""
 
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import override
 
 from homeassistant.components.camera import async_get_image
@@ -12,12 +13,14 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
     UpdateFailedUnreachable,
 )
-from homeassistant.util import dt as dt_util
+from homeassistant.util import dt as dt_util, slugify
 
+from .archive import save_photo
 from .const import (
     CAPTURE_TIMEOUT,
     CONF_CAMERA,
     CONF_MIN_CONFIDENCE,
+    CONF_SAVE_PHOTOS,
     DEFAULT_MIN_CONFIDENCE,
     DOMAIN,
     LOGGER,
@@ -57,6 +60,11 @@ class AutomaticMeterReaderCoordinator(DataUpdateCoordinator[Reading]):
             entry.options.get(CONF_MIN_CONFIDENCE, DEFAULT_MIN_CONFIDENCE) / 100
         )
         self._reader = Reader(calibration, self.min_confidence)
+        self._photos: Path | None = None
+        if entry.options.get(CONF_SAVE_PHOTOS):
+            # Not in the configuration folder, that is a part of every backup
+            media = next(iter(hass.config.media_dirs.values()))
+            self._photos = Path(media, DOMAIN, slugify(entry.title))
 
     @override
     async def _async_update_data(self) -> Reading:
@@ -73,6 +81,14 @@ class AutomaticMeterReaderCoordinator(DataUpdateCoordinator[Reading]):
                 retry_after=retry_after,
             ) from err
         taken_at = dt_util.utcnow()
+        if self._photos:
+            try:
+                await self.hass.async_add_executor_job(
+                    save_photo, self._photos, image.content, dt_util.as_local(taken_at)
+                )
+            except OSError as err:
+                # The meter can still be read, for example with a full disk
+                LOGGER.warning("%s: photo not saved: %s", self.name, err)
         try:
             reading = await self.hass.async_add_executor_job(
                 self._reader.read, image.content

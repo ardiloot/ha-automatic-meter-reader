@@ -37,6 +37,7 @@ from .const import (
     CONF_MAX_INCREASE_PER_HOUR,
     CONF_METER_TYPE,
     CONF_MIN_CONFIDENCE,
+    CONF_SAVE_PHOTOS,
     CONF_TOTAL,
     CONF_UPDATE_INTERVAL,
     DEFAULT_MIN_CONFIDENCE,
@@ -263,7 +264,7 @@ class AutomaticMeterReaderConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class AutomaticMeterReaderOptionsFlow(OptionsFlow):
-    """Reading schedule and filter thresholds for a meter."""
+    """Reading schedule, filter thresholds, and photo archive of a meter."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -303,6 +304,7 @@ class AutomaticMeterReaderOptionsFlow(OptionsFlow):
                         unit_of_measurement=f"{unit}/h",
                     )
                 ),
+                probatio.Required(CONF_SAVE_PHOTOS, default=False): bool,
             }
         )
         return self.async_show_form(

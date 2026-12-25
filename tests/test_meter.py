@@ -2,7 +2,10 @@
 
 from dataclasses import replace
 from datetime import timedelta
+import os
+from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 from conftest import MeterCamera, photo, restart
 from freezegun.api import FrozenDateTimeFactory
@@ -158,6 +161,64 @@ async def test_parked_wheel(
     attributes = state_of(hass, TOTAL).attributes
     assert attributes["filter_status"] == "accepted"
     assert attributes["last_valid_reading"] == attributes["last_capture"]
+
+
+async def test_save_photos(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    tmp_path: Path,
+) -> None:
+    """Test that every photo is kept, and that those of a day become one file."""
+    hass.config.media_dirs = {"local": str(tmp_path / "media")}
+    folder = tmp_path / "media" / DOMAIN / "water_meter"
+    freezer.move_to("2027-03-01 12:00-08:00")
+    await hass.services.async_call("button", "press", READ_NOW, blocking=True)
+    assert not folder.exists()
+
+    hass.config_entries.async_update_entry(meter, options={"save_photos": True})
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(hours=6))
+    camera.show(photo("gas_dark"))
+    await hass.services.async_call("button", "press", READ_NOW, blocking=True)
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_alignment"
+    photos = {
+        "water_meter_20270301_120000.jpg": photo("water_upright"),
+        "water_meter_20270301_180000.jpg": photo("gas_dark"),
+    }
+    day = folder / "water_meter_20270301"
+    assert {file.name: file.read_bytes() for file in day.iterdir()} == photos
+
+    # Home Assistant stopped while it was packing
+    with ZipFile(f"{day}.zip", "w") as archive:
+        archive.write(day / "water_meter_20270301_120000.jpg", min(photos))
+    os.utime(day / max(photos), (0, 0))  # Without a clock, it is 1970
+    freezer.tick(timedelta(hours=12))
+    await hass.services.async_call("button", "press", READ_NOW, blocking=True)
+    assert {file.name for file in folder.iterdir()} == {
+        "water_meter_20270301.zip",
+        "water_meter_20270302",
+    }
+    with ZipFile(f"{day}.zip") as archive:
+        assert archive.namelist() == sorted(photos)
+        assert {name: archive.read(name) for name in photos} == photos
+
+
+async def test_photo_not_saved(
+    hass: HomeAssistant,
+    meter: MockConfigEntry,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test that a meter is still read when its photos cannot be saved."""
+    file = tmp_path / "not_a_folder"
+    file.touch()
+    hass.config.media_dirs = {"local": str(file)}
+    hass.config_entries.async_update_entry(meter, options={"save_photos": True})
+    await hass.async_block_till_done()
+    assert "Water meter: photo not saved" in caplog.text
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "accepted"
 
 
 async def test_pictures(

@@ -37,6 +37,7 @@ CONF_TOTAL: Final = "total"
 
 CONF_MIN_CONFIDENCE: Final = "min_confidence"
 CONF_MAX_INCREASE_PER_HOUR: Final = "max_increase_per_hour"
+CONF_SAVE_PHOTOS: Final = "save_photos"
 
 DEFAULT_MIN_CONFIDENCE: Final = round(READABLE * 100)
 
