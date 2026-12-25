@@ -1,5 +1,6 @@
 """Tests for geometry, scoped detection, stabilization, reading, and filtering."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
 import io
@@ -9,6 +10,7 @@ import numpy as np
 from PIL import ExifTags, Image
 import pytest
 
+from custom_components.automatic_meter_reader.engine.align import MIN_MATCH
 from custom_components.automatic_meter_reader.engine.detect import (
     detect_register,
     snap_quad,
@@ -203,23 +205,47 @@ def reader_for(name: str, rot90: int = 0) -> Reader:
     return Reader(calibrate(photo(name), rot90=rot90))
 
 
+@cache
+def straight_reader(name: str = "water_upright", rot90: int = 0) -> Reader:
+    """Return a Reader calibrated on the straightened photo of a meter."""
+    cal = calibrate(photo(name), rot90=rot90)
+    return Reader(replace(cal, picture=encode(load(name)), wide_angle=False))
+
+
 @pytest.mark.parametrize("degrees", [-7, 2, 7])
 @pytest.mark.parametrize("move", [(14, -9), (-40, 30)])
 def test_camera_moved(degrees: int, move: tuple[int, int]) -> None:
     """Test stabilization compensates for small camera shifts and rotation."""
-    picture = load("water_upright")
-    moved = Image.fromarray(picture).rotate(degrees, translate=move)
-    cal = Calibration(
-        picture=encode(picture),
-        wide_angle=False,
-        rot90=0,
-        fine_deg=0,
-        crop=(0.0, 0.0, 1.0, 1.0),
-        corners=calibrate(photo("water_upright")).corners,
-        digits=8,
-        decimals=3,
-    )
-    reading = Reader(cal).read(encode(np.asarray(moved)))
+    moved = Image.fromarray(load("water_upright")).rotate(degrees, translate=move)
+    reading = straight_reader().read(encode(np.asarray(moved)))
+    assert reading.text.startswith("955.62")
+    assert reading.confidence > 0.9
+
+
+def test_camera_moved_by_one_digit() -> None:
+    """Test a meter that looks much the same one digit further."""
+    name = "gas_turning_2"
+    moved = Image.fromarray(load(name)).rotate(2, translate=(0, -50))
+    reading = straight_reader(name, rot90=270).read(encode(np.asarray(moved)))
+    assert reading.text.startswith("254.98")
+    assert reading.confidence > 0.9
+
+
+@pytest.mark.parametrize(("aside", "above"), [(-10, 0), (10, 0), (6, -8)])
+def test_camera_tilted(aside: int, above: int) -> None:
+    """Test a camera that sees the meter from another side than during setup."""
+    tilted = seen_from(load("water_upright"), turned=3, aside=aside, above=above)
+    reading = straight_reader().read(encode(tilted))
+    assert reading.text.startswith("955.62")
+    assert reading.confidence > 0.9
+
+
+def test_light_changed() -> None:
+    """Test that a light from another side does not pull the boxes off the digits."""
+    moved = Image.fromarray(load("water_upright")).rotate(2, translate=(9, 6))
+    light = np.linspace(0.3, 1.5, 800)[:, None]
+    lit = (np.asarray(moved) * light).clip(0, 255).astype(np.uint8)
+    reading = straight_reader().read(encode(lit))
     assert reading.text.startswith("955.62")
     assert reading.confidence > 0.9
 
@@ -229,7 +255,7 @@ def test_other_view_and_fallback_picture() -> None:
     picture, reader = load("water_upright"), reader_for("water_upright")
     for other in (np.rot90(picture, 2), picture[::2, ::2], picture[:100, :100]):
         reading = reader.read(encode(other))
-        assert reading.alignment < 0.1
+        assert reading.alignment < MIN_MATCH
         assert reading.confidence < 0.9
         # Fallback diagnostic picture is the full view, not the rectified register crop
         assert decode(reading.picture).shape[:2] == other.shape[:2]

@@ -12,8 +12,6 @@ from .align import MIN_MATCH, Aligner
 from .geometry import (
     Corners,
     Crop,
-    Layout,
-    Matrix,
     homography,
     rectified_layout,
     rotate_clockwise,
@@ -44,23 +42,13 @@ class Calibration:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         """Load a stored calibration."""
-        raw_crop = data["crop"]
-        crop: Crop = (
-            float(raw_crop[0]),
-            float(raw_crop[1]),
-            float(raw_crop[2]),
-            float(raw_crop[3]),
-        )
-        return cls(
-            picture=base64.b64decode(data["picture"]),
-            wide_angle=bool(data["wide_angle"]),
-            rot90=int(data["rot90"]),
-            fine_deg=float(data["fine_deg"]),
-            crop=crop,
-            corners=to_corners(data["corners"]),
-            digits=int(data["digits"]),
-            decimals=int(data["decimals"]),
-        )
+        values: dict[str, Any] = {
+            **data,
+            "crop": tuple(data["crop"]),
+            "corners": to_corners(data["corners"]),
+            "picture": base64.b64decode(data["picture"]),
+        }
+        return cls(**values)
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize the calibration for Home Assistant storage."""
@@ -123,16 +111,12 @@ def _recognize(
 
 
 def read_register(
-    flat: Picture,
-    corners: Corners,
-    digits: int,
-    decimals: int,
-    readable: float = READABLE,
+    flat: Picture, corners: Corners, digits: int, decimals: int
 ) -> Reading:
     """Rectify and recognize a register directly on a lens-corrected picture."""
     layout = rectified_layout(corners, digits)
     rectified = warp(flat, homography(layout.dst_quad, corners), layout.size)
-    return _recognize(rectified, layout.boxes, decimals, readable, alignment=1.0)
+    return _recognize(rectified, layout.boxes, decimals, READABLE, alignment=1.0)
 
 
 class Reader:
@@ -142,48 +126,25 @@ class Reader:
         """Prepare the reader for routine pictures of one meter."""
         self._calibration = calibration
         self._readable = readable
-        self._layout: Layout | None = None
-        self._ref_matrix: Matrix | None = None
+        self._layout = rectified_layout(calibration.corners, calibration.digits)
         self._aligner: Aligner | None = None
-
-    def _prepare(self) -> tuple[Layout, Matrix, Aligner]:
-        if self._aligner is None:
-            cal = self._calibration
-            ref_flat = straighten(decode(cal.picture), cal.wide_angle)
-            layout = rectified_layout(cal.corners, cal.digits)
-            ref_matrix = homography(layout.dst_quad, cal.corners)
-            ref_view = warp(ref_flat, ref_matrix, layout.size)
-            ref_mask = warp(np.full_like(ref_flat, 255), ref_matrix, layout.size)
-            self._layout = layout
-            self._ref_matrix = ref_matrix
-            self._aligner = Aligner(ref_view, ref_mask, layout.boxes)
-        assert self._layout is not None and self._ref_matrix is not None
-        return self._layout, self._ref_matrix, self._aligner
 
     def read(self, data: bytes) -> Reading:
         """Capture-to-reading pipeline: lens correct, stabilize, single-warp, read."""
         cal = self._calibration
         flat = straighten(decode(data), cal.wide_angle)
-        layout, ref_matrix, aligner = self._prepare()
-
-        # Search window 1.5x larger around the calibrated register for camera movement
-        search_w, search_h = round(1.5 * layout.width), round(1.5 * layout.height)
-        dx, dy = (search_w - layout.width) / 2.0, (search_h - layout.height) / 2.0
-        to_ref = np.array([[1.0, 0.0, -dx], [0.0, 1.0, -dy], [0.0, 0.0, 1.0]])
-        search_matrix: Matrix = ref_matrix @ to_ref
-        search = warp(flat, search_matrix, (search_w, search_h))
-
-        move_matrix, alignment = aligner.align(search)
-        # Single warp directly from the lens-corrected photo (no double resampling)
-        rectified = warp(flat, search_matrix @ move_matrix, layout.size)
+        if self._aligner is None:
+            reference = straighten(decode(cal.picture), cal.wide_angle)
+            self._aligner = Aligner(reference, cal.corners, self._layout)
+        matrix, alignment = self._aligner.align(flat)
         fallback = (
             _outline_fallback(flat, cal.corners, cal.rot90)
             if alignment < MIN_MATCH
             else None
         )
         return _recognize(
-            rectified,
-            layout.boxes,
+            warp(flat, matrix, self._layout.size),
+            self._layout.boxes,
             cal.decimals,
             self._readable,
             alignment,

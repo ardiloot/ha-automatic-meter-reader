@@ -30,7 +30,7 @@ class MeterSetup:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _preview: tuple[bool, Corners, int, int] | None = None
     photo: bytes = b""
-    _raw: Picture | None = field(default=None, repr=False)
+    _raw: Picture = field(init=False, repr=False)
     _wide: Picture | None = field(default=None, repr=False)
     _wide_jpg: bytes = field(default=b"", repr=False)
 
@@ -50,8 +50,6 @@ class MeterSetup:
 
     def picture(self, wide_angle: bool) -> Picture:
         """Return the current snapshot as RGB, optionally lens-corrected."""
-        if self._raw is None:
-            self._raw = decode(self.photo)
         if not wide_angle:
             return self._raw
         if self._wide is None:

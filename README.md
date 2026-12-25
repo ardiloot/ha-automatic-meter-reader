@@ -83,7 +83,7 @@ Select the **gear icon** of a meter to change these options:
 | **Minimum confidence** | 85 % | Digits that are less clear are ignored. |
 | **Maximum use per hour** | 5 m³ of water, 10 m³ of gas, or 50 kWh | Larger jumps are ignored. |
 
-Select **Reconfigure** in the `⋮` menu to take a new photo and repeat the setup. Do this when the camera moved or the meter was replaced.
+Select **Reconfigure** in the `⋮` menu to take a new photo and repeat the setup. Do this when the meter was replaced or the camera moved a lot. Small movements are corrected automatically.
 
 ## When it does not work
 

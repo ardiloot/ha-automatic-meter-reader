@@ -40,13 +40,7 @@ class Layout:
         return self.width, self.height
 
 
-def rectified_layout(
-    corners: Corners,
-    digits: int,
-    *,
-    pad_x_factor: float = 2.0,
-    pad_y_factor: float = 1.8,
-) -> Layout:
+def rectified_layout(corners: Corners, digits: int) -> Layout:
     """Return the canonical horizontal register layout for a 4-corner quad."""
     pts = np.asarray(corners, dtype=np.float64)
     quad_w = max(
@@ -60,11 +54,8 @@ def rectified_layout(
     reg_h = REGISTER_HEIGHT
     reg_w = max(reg_h * 1.5, reg_h * (quad_w / quad_h))
     digit_w = reg_h * (DIGIT_W / DIGIT_H)
-    pitch = (reg_w - digit_w) / max(digits - 1, 1)
-    pad_x = max(digit_w * pad_x_factor, pitch * pad_x_factor)
-    pad_y = reg_h * pad_y_factor
-    width = max(64, round(reg_w + 2 * pad_x))
-    height = max(64, round(reg_h + 2 * pad_y))
+    pitch = (reg_w - digit_w) / (digits - 1)
+    pad_x, pad_y = 2 * max(digit_w, pitch), 1.8 * reg_h
     dst_quad = np.array(
         [
             [pad_x, pad_y],
@@ -74,19 +65,11 @@ def rectified_layout(
         ],
         dtype=np.float64,
     )
-    centers_x = np.linspace(pad_x + digit_w / 2, pad_x + reg_w - digit_w / 2, digits)
-    boxes = np.stack(
-        [
-            centers_x - digit_w / 2,
-            np.full(digits, pad_y),
-            np.full(digits, digit_w),
-            np.full(digits, reg_h),
-        ],
-        axis=-1,
-    ).astype(np.float32)
+    lefts = np.linspace(pad_x, pad_x + reg_w - digit_w, digits)
+    boxes = np.array([[x, pad_y, digit_w, reg_h] for x in lefts], dtype=np.float32)
     return Layout(
-        width=width,
-        height=height,
+        width=round(reg_w + 2 * pad_x),
+        height=round(reg_h + 2 * pad_y),
         pad_x=pad_x,
         pad_y=pad_y,
         reg_w=reg_w,
@@ -130,16 +113,13 @@ def transform_points(matrix: Matrix, points: npt.ArrayLike) -> Matrix:
 
 def to_corners(points: npt.ArrayLike) -> Corners:
     """Convert 4 (x, y) points into a typed Corners tuple."""
-    pts = np.asarray(points, dtype=np.float64)
-    return (
-        (float(pts[0, 0]), float(pts[0, 1])),
-        (float(pts[1, 0]), float(pts[1, 1])),
-        (float(pts[2, 0]), float(pts[2, 1])),
-        (float(pts[3, 0]), float(pts[3, 1])),
-    )
+    tl, tr, br, bl = ((float(x), float(y)) for x, y in np.asarray(points))
+    return tl, tr, br, bl
 
 
-def warp(picture: Picture, matrix: Matrix, size: tuple[int, int]) -> Picture:
+def warp[T: np.generic](
+    picture: npt.NDArray[T], matrix: Matrix, size: tuple[int, int]
+) -> npt.NDArray[T]:
     """Warp a picture with a 3x3 dst->src projective matrix."""
     coeffs = (matrix / matrix[2, 2]).ravel()[:8].tolist()
     image = Image.fromarray(np.ascontiguousarray(picture)).transform(

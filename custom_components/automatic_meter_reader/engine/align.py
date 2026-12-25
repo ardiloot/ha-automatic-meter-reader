@@ -1,173 +1,135 @@
 """Find the calibrated view again when the camera moved a little."""
 
+from itertools import product
 import math
 
 import numpy as np
-import numpy.typing as npt
-from PIL import Image
+from PIL import Image, ImageFilter
 
+from .geometry import Corners, Layout, Matrix, homography, warp
 from .picture import Picture
-from .recognizer import WIDTH, Floats
-
-type _Floats = npt.NDArray[np.float64]
+from .recognizer import Floats
 
 # Below this, it is another view instead of one that moved
-MIN_MATCH = 0.3
-
-
-def _shrink(picture: Picture, factor: int) -> _Floats:
-    image = Image.fromarray(np.ascontiguousarray(picture)).convert("L")
-    return np.asarray(image.reduce(factor), dtype=np.float64)
-
-
-def _sample(
-    picture: _Floats, x: _Floats, y: _Floats
-) -> tuple[_Floats, npt.NDArray[np.bool_]]:
-    """Return the picture between its pixels, and where it has any."""
-    height, width = picture.shape
-    left, top = np.floor(x).astype(np.intp), np.floor(y).astype(np.intp)
-    inside = (left >= 0) & (left < width - 1) & (top >= 0) & (top < height - 1)
-    fx, fy = (x - left)[inside], (y - top)[inside]
-    left, top = left[inside], top[inside]
-    upper = picture[top, left] * (1 - fx) + picture[top, left + 1] * fx
-    lower = picture[top + 1, left] * (1 - fx) + picture[top + 1, left + 1] * fx
-    values = upper * (1 - fy) + lower * fy
-    photo = values > 0
-    inside[inside] = photo
-    return values[photo], inside
-
-
-def _within(photo: Picture, factor: int) -> npt.NDArray[np.bool_]:
-    """Return where a view shows the photo, and not the black next to it."""
-    inside = np.pad(_shrink(photo, factor) == 255, 1)
-    # Without the border, because that is an edge too
-    around = [np.roll(inside, step, axis) for axis in (0, 1) for step in (-1, 1)]
-    whole: npt.NDArray[np.bool_] = np.logical_and.reduce(around)[1:-1, 1:-1]
-    return whole
-
-
-def _normalize(values: _Floats) -> tuple[_Floats, float]:
-    values = values - values.mean()
-    norm = float(np.linalg.norm(values)) or 1.0
-    return values / norm, norm
+MIN_MATCH = 0.65
 
 
 class _View:
     """The calibrated view in one size.
 
-    Inverse compositional image alignment (Baker and Matthews) with the correlation
-    as target, so a change in light does not matter.
+    Inverse compositional image alignment (Baker and Matthews).
     """
 
     def __init__(
-        self, view: Picture, photo: Picture, boxes: Floats, factor: int
+        self, photo: Picture, place: Matrix, layout: Layout, step: int, scale: float
     ) -> None:
         """Prepare everything that only depends on the calibrated view."""
-        self._factor = factor
-        small = _shrink(view, factor)
+        self._step, self._factor = step, max(1, round(step * scale))
+        self._size = layout.width // step, layout.height // step
+        view = self._cut_out(self.shrink(photo), place[None])[0]
+        view = np.where(view == 0, np.nan, view)  # Next to the photo
+        dy, dx = np.gradient(view, step)
+        x, y = np.meshgrid(*((np.arange(count) + 0.5) * step for count in self._size))
+        away = -(dx * x + dy * y)
+        # How the view changes when the camera moves, and with more contrast
+        changes = np.stack(
+            [dx * x, dx * y, dx, dy * x, dy * y, dy, away * x, away * y, view], axis=-1
+        )
         # Leave out the digits, they change with every reading
-        margin = boxes[0, 3] / 4
-        left, top = np.maximum(boxes[0, :2] - margin, 0) // factor
-        right, bottom = (boxes[-1, :2] + boxes[-1, 2:] + margin) // factor + 1
-        self._use = _within(photo, factor)
-        self._use[int(top) : int(bottom), int(left) : int(right)] = False
-        rows, columns = np.nonzero(self._use)
-        x, y = columns.astype(np.float64), rows.astype(np.float64)
-        self._x, self._y = x, y
-        self._values = small[self._use]
-        dx, dy = self._edges(small)
-        self._steepest = np.column_stack([dx * x, dy * x, dx * y, dy * y, dx, dy])
+        margin = layout.reg_h / 4
+        self._use = ~np.isnan(changes).any(axis=-1) & (
+            (np.abs(x - layout.width / 2) > layout.reg_w / 2 + margin)
+            | (np.abs(y - layout.height / 2) > layout.reg_h / 2 + margin)
+        )
+        if self._use.mean() < 0.2:
+            self._use[:] = False  # Too little to go by
+        changes = changes[self._use] / (np.linalg.norm(view[self._use]) or 1)
+        self._view, self._solve = changes[:, 8], np.linalg.pinv(changes).T
 
-    def _edges(self, small: _Floats) -> _Floats:
-        down_right: _Floats = np.asarray(np.gradient(small))[:, self._use]
-        return down_right[::-1]
+    def shrink(self, photo: Picture) -> Floats:
+        """Return how bright a photo is compared with what is around, in a smaller size.
 
-    def compare(self, view: Picture) -> float:
-        """Return how well the edges of a view match (0 to 1).
-
-        The brightness alone also matches for other views, a meter is often bright in
-        the middle and dark around it.
+        The brightness itself is no help, because the flash moves with the camera.
         """
-        if not self._use.any():
-            return 1.0  # the picture shows nothing but the digits
-        edges = self._edges(_shrink(view, self._factor))
-        wanted = self._steepest[:, 4:].T
-        norm = float(np.linalg.norm(edges) * np.linalg.norm(wanted)) or 1.0
-        return max(float((edges * wanted).sum()) / norm, 0.0)
+        image = Image.fromarray(np.ascontiguousarray(photo)).convert("L")
+        image = image.reduce(self._factor)
+        around = image.filter(ImageFilter.BoxBlur(8))
+        bright, usual = (np.asarray(i, dtype=np.float32) + 8 for i in (image, around))
+        contrast: Floats = np.log(bright / usual)
+        return contrast
 
-    def find(self, picture: Picture, start: _Floats) -> tuple[_Floats, float]:
-        """Improve a position step by step, and return the best one with its match."""
-        small = _shrink(picture, self._factor)
-        scale = np.array([[1, 1, self._factor], [1, 1, self._factor], [1, 1, 1]])
-        matrix = start / scale
-        best, best_match = matrix, 0.0
-        for _ in range(30):
-            x, y = matrix[:2, :2] @ (self._x, self._y) + matrix[:2, 2:]
-            values, inside = _sample(small, x, y)
-            if 2 * inside.sum() <= len(inside):
+    def _cut_out(self, small: Floats, places: Matrix) -> Floats:
+        to_small = np.diag([1 / self._factor, 1 / self._factor, 1])
+        to_layout = np.diag([self._step, self._step, 1])
+        places = to_small @ places @ to_layout
+        return np.array([warp(small, place, self._size) for place in places])
+
+    def look(self, small: Floats, places: Matrix) -> tuple[Matrix, Matrix]:
+        """Return how well each place matches (0 to 1), and what is different there."""
+        views = self._cut_out(small, places)[:, self._use]
+        views /= np.linalg.norm(views, axis=1, keepdims=True).clip(1e-9)
+        # With nothing to compare, every place is fine
+        match = (views @ self._view).clip(0) if views.size else np.ones(len(places))
+        return match, views - self._view * (views != 0)
+
+    def find(self, small: Floats, places: Matrix) -> tuple[Matrix, Matrix]:
+        """Improve places step by step, and return the best ones with their match."""
+        best, best_match = places, np.zeros(len(places))
+        for _ in range(12):
+            match, difference = self.look(small, places)
+            better = match > best_match + 1e-4
+            if not better.any():
                 break
-            values, _ = _normalize(values)
-            wanted, norm = _normalize(self._values[inside])
-            match = float(wanted @ values)
-            if match > best_match:
-                best, best_match = matrix, match
-            steepest = self._steepest[inside]
-            steepest -= steepest.mean(axis=0)
-            step = np.linalg.lstsq(
-                steepest.T @ steepest, steepest.T @ (values - wanted) * norm
-            )[0]
-            if np.abs(step[4:]).max() < 0.01:
-                break
-            update = np.eye(3)
-            update[:2] += step.reshape(3, 2).T
-            matrix = matrix @ np.linalg.inv(update)
-        return best * scale, best_match
+            best = np.where(better[:, None, None], places, best)
+            best_match = np.where(better, match, best_match)
+            change = difference @ self._solve
+            change[:, 8] = 0  # More contrast does not move it
+            places = places @ np.linalg.inv(np.eye(3) + change.reshape(-1, 3, 3))
+        return best, best_match
 
 
 class Aligner:
     """Finds the calibrated view on pictures of a camera that moved a little."""
 
-    def __init__(self, view: Picture, photo: Picture, boxes: Floats) -> None:
-        """Prepare for the pictures. The view was in the middle of them.
-
-        Where it shows the photo, `photo` is white. Next to that everything is black.
-        """
-        self._size = view.shape[1], view.shape[0]
-        # A coarse look finds larger moves. The finest one is as fine as the digits are
-        # looked at.
+    def __init__(self, photo: Picture, corners: Corners, layout: Layout) -> None:
+        """Prepare for other photos, from the calibrated one."""
+        self._unmoved = homography(layout.dst_quad, corners)
+        scale = math.dist(corners[0], corners[3]) / layout.reg_h
         self._views = [
-            _View(view, photo, boxes, max(1, round(boxes[0, 2] / WIDTH * coarse)))
-            for coarse in (12, 4, 1)
+            _View(photo, self._unmoved, layout, step, scale) for step in (16, 8, 4)
         ]
-
-    def align(self, picture: Picture) -> tuple[_Floats, float]:
-        """Return the alignment transform from reference to picture, and its match."""
-        middle = np.array(self._size) / 2
-        places = []
-        for degrees in (0, -10, 10):
-            sin, cos = math.sin(math.radians(degrees)), math.cos(math.radians(degrees))
-            start = np.array([[cos, -sin, 0], [sin, cos, 0], [0, 0, 1]])
-            start[:2, 2] = np.array(picture.shape[1::-1]) / 2 - start[:2, :2] @ middle
-            places.append(start)
-        unmoved = places[0]
-        for view in self._views:
-            matrix, _ = max(
-                (view.find(picture, place) for place in places),
-                key=lambda found: found[1],
-            )
-            places = [matrix]
-        moved, still = (self._cut_out(picture, place) for place in (matrix, unmoved))
-        match, match_still = (self._views[-1].compare(view) for view in (moved, still))
-        # A reflection can lead it astray, although the camera did not move at all
-        if match > max(match_still, MIN_MATCH):
-            return matrix, match
-        return unmoved, match_still
-
-    def _cut_out(self, picture: Picture, matrix: _Floats) -> Picture:
-        image = Image.fromarray(np.ascontiguousarray(picture)).transform(
-            self._size,
-            Image.Transform.AFFINE,
-            tuple(matrix[:2].ravel()),
-            Image.Resampling.BILINEAR,
+        center = np.eye(3)
+        center[:2, 2] = layout.width / 2, layout.height / 2
+        # Turned, closer or farther away, and shifted. A camera that is mounted again is
+        # never exactly where it was.
+        self._starts = np.array(
+            [
+                self._unmoved
+                @ center
+                @ [
+                    [size * math.cos(turn), -size * math.sin(turn), right],
+                    [size * math.sin(turn), size * math.cos(turn), down],
+                    [0, 0, 1],
+                ]
+                @ np.linalg.inv(center)
+                for turn, size, right, down in product(
+                    np.radians((-10, 0, 10)),
+                    (0.87, 1, 1.15),
+                    np.arange(-1.5, 2, 0.5) * layout.pitch,
+                    np.arange(-1, 1.5, 0.5) * layout.pitch,
+                )
+            ]
         )
-        return np.asarray(image)
+
+    def align(self, photo: Picture) -> tuple[Matrix, float]:
+        """Return where the layout is on a photo, and how well that matches (0 to 1)."""
+        places = self._starts
+        # Keep several places, because a meter can look much the same one digit further
+        for view, keep in zip(self._views, (8, 8, 1), strict=True):
+            small = view.shrink(photo)
+            order = np.argsort(-view.look(small, places)[0])[:keep]
+            # A coarse look can miss that the camera did not move
+            places = np.concatenate([self._unmoved[None], places[order]])
+            places, match = view.find(small, places)
+        best = int(match.argmax())
+        return places[best], float(match[best])

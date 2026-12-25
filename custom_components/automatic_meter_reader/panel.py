@@ -182,8 +182,6 @@ def _run_sync(setup: MeterSetup, action: str, body: dict[str, Any]) -> dict[str,
             return {"found": True, "corners": [list(pt) for pt in found]}
         case "save":
             data = SAVE_SCHEMA(body)
-            if data["decimals"] >= data["digits"]:
-                raise ValueError("Too many decimals")
             reading = setup.confirm(
                 wide_angle=data["wide_angle"],
                 rot90=data["rot90"],
