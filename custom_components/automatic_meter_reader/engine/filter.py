@@ -33,9 +33,11 @@ class ReadingFilter:
 
     def confirm(self, value: float, time: datetime) -> None:
         """Take over a total explicitly confirmed during calibration."""
-        last = self.value
+        steps = 10**self._decimals
         # While the last wheel turns it counts as 0; do not step backwards for that
-        self.set(last if last and 0 < last - value < self._slack else value, time)
+        if self.value and round(value * steps) == round(self.value * steps) // 10 * 10:
+            value = self.value
+        self.set(value, time)
 
     def _changed(self, reading: Reading) -> list[tuple[str, float]]:
         """Return the non-last digits that differ from the last total."""

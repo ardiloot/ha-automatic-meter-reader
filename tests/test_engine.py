@@ -485,6 +485,8 @@ def test_filter_confirmed_by_hand() -> None:
     meter.set(955.629)
     meter.confirm(955.62, meter.now)  # last wheel turning
     assert meter.value == 955.629
+    meter.confirm(955.622, meter.now)
+    assert meter.value == 955.622
     meter.confirm(855.62, meter.now)
     assert meter.value == 855.62
     # Also when the first good reading comes days later
