@@ -1,7 +1,7 @@
 """Tests for a meter that was added."""
 
 from base64 import b64decode
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import timedelta
 import os
 from pathlib import Path
@@ -19,6 +19,7 @@ from pytest_homeassistant.components.diagnostics import (
 from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.automatic_meter_reader.const import DOMAIN
+from custom_components.automatic_meter_reader.engine.leak import Leak
 from custom_components.automatic_meter_reader.engine.picture import decode
 from custom_components.automatic_meter_reader.engine.reader import Reading
 from homeassistant.components.repairs import (
@@ -39,6 +40,7 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 TOTAL = "sensor.water_meter_total"
+LEAK = "binary_sensor.water_meter_leak"
 READ_NOW = {"entity_id": "button.water_meter_read_now"}
 
 
@@ -91,6 +93,7 @@ async def test_gas_meter_in_winter(
 ) -> None:
     """Test photos of a real gas meter from three days, and an old one again."""
     await add_meter(hass, camera, "gas_dark", "gas")
+    assert not hass.states.async_entity_ids("binary_sensor")
     for name, total, status in (
         ("gas_dark", 248.27, "accepted"),
         ("gas_turning_1", 252.13, "accepted"),
@@ -331,6 +334,72 @@ async def test_parked_wheel(
     assert attributes["last_valid_reading"] == attributes["last_capture"]
 
 
+async def test_leak(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test the leak sensor from a burst pipe to a camera that stops working."""
+    assert state_of(hass, LEAK).state == "unknown"
+    now = dt_util.utcnow().timestamp()
+    before = Leak(time=now, total=955326, start=955326, pause=now, usual=75, days=30)
+    freezer.tick(timedelta(minutes=10))
+    await restart(hass, meter, 955.326, asdict(before))
+    assert state_of(hass, LEAK).state == "on"
+    assert state_of(hass, LEAK).attributes["liters_since_pause"] == 303
+
+    async def next_readings(new_photo: bool, minutes: int = 10) -> list[str]:
+        states = []
+        for _ in range(4):
+            if new_photo:
+                camera.show(photo("water_upright") + os.urandom(8))
+            freezer.tick(timedelta(minutes=minutes, seconds=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done(wait_background_tasks=True)
+            states.append(state_of(hass, LEAK).state)
+        return states
+
+    assert await next_readings(new_photo=True) == ["on", "off", "off", "off"]
+    repeated = await next_readings(new_photo=False, minutes=20)
+    assert repeated == ["off", "off", "off", "unknown"]
+    assert await next_readings(new_photo=True) == ["unknown", "off", "off", "off"]
+
+    # So much that the total does not believe it
+    freezer.tick(timedelta(minutes=10))
+    coordinator = meter.runtime_data
+    coordinator.taken_at = dt_util.utcnow()
+    coordinator.async_set_updated_data(
+        replace(coordinator.data, digits="00957629", value=957.629)
+    )
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_jump"
+    assert state_of(hass, LEAK).state == "on"
+
+
+async def test_no_leak(hass: HomeAssistant, meter: MockConfigEntry) -> None:
+    """Test a corrected total, wrong data, and meters without a leak sensor."""
+    now = dt_util.utcnow().timestamp()
+    before = Leak(time=now, total=955000, start=955000, pause=now, usual=75, days=30)
+    assert await hass.config_entries.async_unload(meter.entry_id)
+    corrected = {**meter.data, "total": 955.629}
+    hass.config_entries.async_update_entry(meter, data=corrected)
+    await restart(hass, meter, 955, asdict(before))
+    assert state_of(hass, LEAK).state == "unknown"
+    await restart(hass, meter, 955.629, {"auto_off_time": None})
+    assert state_of(hass, LEAK).state == "unknown"
+
+    entities = er.async_get(hass)
+    for interval, found in ((60, False), (30, True), (1440, False), (0, True)):
+        options = {"update_interval": interval}
+        hass.config_entries.async_update_entry(meter, options=options)
+        await hass.async_block_till_done()
+        assert (entities.async_get(LEAK) is not None) is found
+    gas = {**meter.data, "meter_type": "gas"}
+    hass.config_entries.async_update_entry(meter, data=gas)
+    await hass.async_block_till_done()
+    assert entities.async_get(LEAK) is None
+
+
 async def test_save_photos(
     hass: HomeAssistant,
     camera: MeterCamera,
@@ -452,7 +521,7 @@ async def test_diagnostics(
     assert isinstance(last_reading := diagnostics["last_reading"], dict)
     assert isinstance(calibration := diagnostics["calibration"], dict)
     assert last_reading["digits"] == "00955629"
-    assert last_reading["picture"] == "**REDACTED**"
+    assert last_reading["picture"] == last_reading["wheel"] == "**REDACTED**"
     assert calibration["picture"] == "**REDACTED**"
 
 

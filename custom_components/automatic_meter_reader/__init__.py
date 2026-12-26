@@ -67,7 +67,9 @@ async def async_setup_entry(
             hass, entry.data[CONF_CAMERA], _follow_camera
         )
     )
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # The leak sensor first, so that it hears about every reading
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS[:1])
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS[1:])
 
 
 async def _async_reload(

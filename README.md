@@ -6,6 +6,7 @@ Point a camera at your water, gas, or electricity meter, and Home Assistant read
 - **Private:** your own Home Assistant reads the photos. Nothing is sent to the internet.
 - **Careful:** a reading that is unclear or impossible is ignored.
 - **Forgiving:** when the camera moves a little, it finds the digits again.
+- **Finds leaks:** it tells you when water never stops running.
 
 <img src="docs/setup.png" width="700" alt="The two setup steps on a phone. Photo: the meter is turned straight, with a box around its digits. Digits: each digit has its own box, and the number is shown below.">
 
@@ -45,6 +46,7 @@ Your meter is now a device with:
 | Name | What it is |
 | --- | --- |
 | **Total** | The number on your meter |
+| **Leak** | Turns on when water runs without a pause (only for a water meter that is read every 30 minutes or more often, see [Leaks](#leaks)) |
 | **Picture** | The last photo and its time, with the digits as they were read |
 | **Read now** | A button that reads the meter right away |
 | **Confidence** | How clear the digits were (disabled by default) |
@@ -55,7 +57,8 @@ One camera can read several meters. Add each meter separately.
 
 - **Energy dashboard:** add **Total**, and see your use per hour, day, and month.
 - **Bills:** a [utility meter](https://www.home-assistant.io/integrations/utility_meter/) helper counts your use per day, month, or year.
-- **Leaks:** this automation tells you when more than 10 liters of water were used at night.
+- **Leaks:** a water meter finds most [leaks](#leaks) by itself.
+- **Water at night:** this automation tells you when more than 10 liters of water were used at night.
 
 ```yaml
 alias: Water at night
@@ -76,6 +79,32 @@ actions:
           message: Is there a leak? More than 10 liters were used between 2:00 and 5:00.
 ```
 
+## Leaks
+
+Every home stops using water now and then, but a leak does not. So **Leak** turns on when one of these is true:
+
+- **Small leak:** no pause of 1 hour for a whole day, or for 2 days if you use more than 300 liters a day.
+- **Big leak:** no pause of 20 minutes, until more water ran than you usually use in 3 days, and at least 300 liters.
+
+It turns off after the next pause. This is how long it takes, and how much water is lost until then:
+
+| Leak | Small home, 75 liters a day | Family, 340 liters a day |
+| --- | --- | --- |
+| Burst pipe, 25 liters a minute | 20 minutes, 500 liters | 50 minutes, 1250 liters |
+| Open tap, 10 liters a minute | 40 minutes, 400 liters | 2 hours, 1200 liters |
+| Thin stream, 100 liters an hour | 3 hours, 320 liters | 10 hours, 1000 liters |
+| Leaking toilet, 400 liters a day | 18 hours, 300 liters | 1½ days, 560 liters |
+| Toilet that refills every 15 to 45 minutes | 1 day, 60 to 190 liters | 2 days, 120 to 330 liters |
+| Dripping tap, 5 to 50 liters a day | 1 day, 5 to 50 liters | 2 days, 10 to 90 liters |
+
+There is nothing to set up. A drip is noticed long before the number changes, because the photos also show how far the last wheel turned (see [How it works](#how-it-works)). For the last pause of 1 hour, and the liters since the last pause of 20 minutes, open **Leak** and select **Details** in the `⋮` menu.
+
+- **How often to read:** every 30 minutes or more often. Otherwise there is no **Leak**, because short pauses would be missed, and that means false alarms. A photo can be missing now and then, but after an hour without a good reading, **Leak** is unknown and starts again.
+- **The first week:** it learns how much you usually use. Until then, a big leak can take as long as a small one.
+- **Not found:** a leak that pauses, like a toilet that refills once an hour or less often, and drips of less than 5 liters a day.
+- **False alarms:** lawn sprinklers, drip irrigation, and some water softeners can look like a leak. So can a shadow or reflection that keeps moving over the last wheel.
+- **Meters that do not show liters:** big leaks take longer, and small ones may not be found. If the last wheel shows whole m³, a burst pipe takes 2 to 3 hours.
+
 ## Change the settings
 
 Go to **Settings** > **Devices & services** > **Automatic Meter Reader**.
@@ -84,7 +113,7 @@ Select the **gear icon** of a meter to change these options:
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| **Read every** | 10 minutes | With 0, the meter is only read when you or an automation press **Read now**. |
+| **Read every** | 10 minutes | With 0, the meter is only read when you or an automation press **Read now**. With more than 30, there is no **Leak**. |
 | **Minimum confidence** | 90 % | A reading is ignored if a digit that changed is less clear than this. |
 | **Maximum use per hour** | 5 m³ of water, 10 m³ of gas, or 50 kWh | A reading is ignored if it means that you used more than this. |
 | **Save photos** | Off | Keeps every photo in your media folder, under `automatic_meter_reader`. The photos of a day become one zip file. An ESP32-CAM needs about 2 GB per year, and nothing is deleted automatically. |
@@ -107,6 +136,16 @@ The setup keeps one photo, and where the digits are in it. After that, Home Assi
 A wheel can also stop between two digits. That is fine as long as the total can still be the same.
 
 If a step fails, the reading is ignored, and the total stays as it is until the next good one. This is strict on purpose: a missed reading does no harm, because the next good one catches up, but a wrong one would stay in your statistics. So an impossible number is not accepted, no matter how often it comes back. Instead, a repair in **Settings** asks for your help after a day without a good reading.
+
+**Leaks** are found with the same photos, there are no extra ones. After every good reading of a water meter:
+
+1. **Did water run?** The last wheel is compared with how it looked when it last moved. If the two pictures are less than 95% alike, it turned. A tenth of a digit is enough for that. Water also ran if the total went up.
+2. **Was there a pause?** If the wheel looked the same for 20 minutes, the liters are counted from there. After 1 hour, the time is also counted from there.
+3. **Is it too much?** The liters and the time are compared with the [two limits](#leaks). Your usual use is the average per day of about the last 30 days.
+
+After an hour without a good reading, or when you corrected the total, the liters and the time are counted from the start, because nobody knows what happened in between. A number that is too high for the total still counts here, because it can be a burst pipe.
+
+The limits were tested with 14.5 years of photos of three water meters, without a false alarm, and with [measurements in 31 other homes](https://doi.org/10.4211/hs.0b72cddfc51c45b188e0e6cd8927227e). There, all 6 lasting leaks were found. There were no false alarms in winter, and 13 in 1,200 summer days, mostly from lawn sprinklers.
 
 **During setup**, the same neural network moves the boxes exactly onto the digits after your two taps. **Find automatically** searches the photo for the row instead. It only shows a row in which every digit is clear, so it often finds nothing on a meter that the network does not know. The first total is the number that you confirm with **Save**.
 
@@ -170,6 +209,7 @@ The code in `custom_components/automatic_meter_reader` follows [the three steps]
 | `engine/filter.py` | Step 3: decides whether the number can be right |
 | `engine/detect.py` | Setup: searches for the digits, and moves the boxes onto them |
 | `sensor.py`, `repairs.py` | **Total**, and the repair when nothing can be read |
+| `engine/leak.py`, `binary_sensor.py` | **Leak**: notices water that runs without a pause |
 | `config_flow.py`, `panel.py`, `frontend/panel.js` | The setup dialog, and the page where you mark the digits |
 
 The neural network comes from [meter-digits-recognizer](https://github.com/ardiloot/meter-digits-recognizer), where it is trained on photos of real meters.

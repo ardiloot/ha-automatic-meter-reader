@@ -167,6 +167,10 @@ class MeterTotalSensor(MeterEntity, RestoreSensor):
             "last_capture": taken_at.isoformat(),
             "last_valid_reading": accepted_at.isoformat() if accepted_at else None,
         }
+        # A burst pipe can bring more water than the total accepts
+        totals = {"accepted": self._filter.value, "rejected_jump": reading.value}
+        if self.coordinator.on_total and (total := totals.get(status)) is not None:
+            self.coordinator.on_total(total, taken_at)
 
     def _clear_notice(self) -> None:
         if self._cancel_deadline:

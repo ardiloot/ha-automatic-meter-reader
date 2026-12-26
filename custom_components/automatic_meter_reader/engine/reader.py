@@ -74,6 +74,7 @@ class Reading:
     confidence: float
     alignment: float
     picture: bytes
+    wheel: Picture  # The last one, small and gray
 
 
 def _recognize(
@@ -111,7 +112,16 @@ def _recognize(
         confidence=min(confidences[:-1]) if len(confidences) > 1 else confidences[0],
         alignment=round(alignment, 3),
         picture=encode(_stamp(diagnostic, stamp)),
+        wheel=_last_wheel(rectified, boxes),
     )
+
+
+def _last_wheel(rectified: Picture, boxes: Floats) -> Picture:
+    """Return the last wheel, with a part of the digits above and below."""
+    x, y, width, height = boxes[-1].tolist()
+    around = x, y - height / 4, x + width, y + height * 5 / 4
+    image = Image.fromarray(rectified).convert("L")
+    return np.asarray(image.resize((16, 60), Image.Resampling.BOX, around))
 
 
 def read_register(

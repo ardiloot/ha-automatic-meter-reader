@@ -27,6 +27,7 @@ from custom_components.automatic_meter_reader.engine.geometry import (
     to_corners,
     warp,
 )
+from custom_components.automatic_meter_reader.engine.leak import Leak
 from custom_components.automatic_meter_reader.engine.picture import (
     Picture,
     decode,
@@ -474,6 +475,7 @@ class Meter(ReadingFilter):
             confidence=min(confidences),
             alignment=alignment,
             picture=b"",
+            wheel=np.zeros((60, 16), dtype=np.uint8),
         )
         return self.evaluate(reading, self.now), self.value
 
@@ -567,3 +569,62 @@ def test_filter_confirmed_by_hand() -> None:
     # Also when the first good reading comes days later
     meter.now += timedelta(days=2)
     assert meter.read(895.62) == ("accepted", 895.62)
+
+
+def last_wheels(name: str) -> list[Picture]:
+    """Return pictures of a last wheel, taken every 10 minutes."""
+    strip = decode(photo(name))[..., 0]
+    return np.split(strip, strip.shape[1] // 16, axis=1)
+
+
+def test_leak_on_photos() -> None:
+    """Test a real leak of about 10 liters a day, with and without a pause."""
+    drip, still = last_wheels("wheel_dripping"), last_wheels("wheel_still")
+    for wheels, found in ((drip, [145, 146]), (drip[:70] + still + drip[70:], [])):
+        leak = Leak()
+        answers = [leak.update(w, 0, 1, 1e9 + n * 600) for n, w in enumerate(wheels)]
+        assert [n for n, answer in enumerate(answers) if answer] == found
+
+
+@pytest.mark.parametrize(
+    ("usual", "liters", "every", "digit", "minutes"),
+    [
+        pytest.param(75, 250, 10, 1, 20, id="burst pipe, small home"),
+        pytest.param(340, 250, 10, 1, 50, id="burst pipe, family"),
+        pytest.param(75, 250, 10, 1000, 120, id="burst pipe, meter without liters"),
+        pytest.param(75, 5, 45, 1, 1450, id="toilet, small home"),
+        pytest.param(340, 5, 45, 1, 2890, id="toilet, family"),
+        pytest.param(75, 5, 70, 1, None, id="with pauses"),
+    ],
+)
+def test_leak(
+    usual: float, liters: float, every: int, digit: float, minutes: int | None
+) -> None:
+    """Test how long it takes to find a leak, for a home with this use per day."""
+    wheels, leak = last_wheels("wheel_dripping")[::40], Leak(usual=usual, days=30)
+    for time in range(0, 5000, 10):
+        times = time // every
+        total = times * liters // digit * digit
+        if leak.update(wheels[times % 2], total, digit, 1e9 + time * 60):
+            assert time == minutes
+            return
+    assert minutes is None
+
+
+def test_leak_starts_again() -> None:
+    """Test readings that say nothing about the use of water."""
+    leak, wheel = Leak(usual=75, days=30), np.eye(60, 16, dtype=np.uint8)
+    for minutes, total, answer in (
+        (0, 955000, None),
+        (10, 955000, False),
+        (20, 155000, None),  # Corrected in the dialog
+        (30, 955000, None),
+        (40, 955000, False),
+        (100, 955200, False),  # Photos are missing now and then
+        (170, 955600, None),  # Nobody knows if the water stopped
+        (180, 955600, False),
+        (190, 956000, True),  # A printed 0 looks always the same
+        (40, 956000, None),  # The clock was set back
+    ):
+        assert leak.update(wheel, total, 1, 1e9 + minutes * 60) is answer
+    assert leak.usual < 100

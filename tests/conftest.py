@@ -1,9 +1,10 @@
 """Fixtures for the tests."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from functools import cache
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pytest_homeassistant.common import (
@@ -60,16 +61,23 @@ class MeterCamera:
         self._file.unlink()
 
 
-async def restart(hass: HomeAssistant, meter: MockConfigEntry, total: float) -> None:
-    """Start a meter again that had this total before."""
+async def restart(
+    hass: HomeAssistant,
+    meter: MockConfigEntry,
+    total: float,
+    leak: Mapping[str, Any] | None = None,
+) -> None:
+    """Start a meter again that had this total before, and this about leaks."""
     assert await hass.config_entries.async_unload(meter.entry_id)
     last = {
         "native_value": total,
         "native_unit_of_measurement": "m³",
         "last_valid_reading": dt_util.utcnow().isoformat(),
     }
-    state = State("sensor.water_meter_total", str(total))
-    mock_restore_cache_with_extra_data(hass, [(state, last)])
+    states = [(State("sensor.water_meter_total", str(total)), last)]
+    if leak:
+        states.append((State("binary_sensor.water_meter_leak", "off"), dict(leak)))
+    mock_restore_cache_with_extra_data(hass, states)
     assert await hass.config_entries.async_setup(meter.entry_id)
     await hass.async_block_till_done()
 

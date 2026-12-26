@@ -1,5 +1,6 @@
 """Coordinator that takes a picture of a meter and reads it."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import override
@@ -38,6 +39,8 @@ class AutomaticMeterReaderCoordinator(DataUpdateCoordinator[Reading]):
     config_entry: AutomaticMeterReaderConfigEntry
     taken_at: datetime | None = None
     new_photo = True
+    # The total tells the leak sensor about every good reading
+    on_total: Callable[[float, datetime], None] | None = None
     _last_photo: bytes | None = None
 
     def __init__(
