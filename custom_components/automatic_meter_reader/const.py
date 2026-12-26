@@ -14,7 +14,7 @@ from homeassistant.util.unit_conversion import (
     VolumeConverter,
 )
 
-from .engine.recognizer import READABLE
+from .engine.recognizer import SURE
 
 DOMAIN: Final = "automatic_meter_reader"
 LOGGER = logging.getLogger(__package__)
@@ -36,7 +36,7 @@ CONF_MIN_CONFIDENCE: Final = "min_confidence"
 CONF_MAX_INCREASE_PER_HOUR: Final = "max_increase_per_hour"
 CONF_SAVE_PHOTOS: Final = "save_photos"
 
-DEFAULT_MIN_CONFIDENCE: Final = round(READABLE * 100)
+DEFAULT_MIN_CONFIDENCE: Final = round(SURE * 100)
 
 
 def update_interval_minutes(

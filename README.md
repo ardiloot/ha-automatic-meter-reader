@@ -85,7 +85,7 @@ Select the **gear icon** of a meter to change these options:
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Read every** | 10 minutes | With 0, the meter is only read when you or an automation press **Read now**. |
-| **Minimum confidence** | 85 % | A reading is ignored if a digit that changed is less clear than this. |
+| **Minimum confidence** | 90 % | A reading is ignored if a digit that changed is less clear than this. |
 | **Maximum use per hour** | 5 m³ of water, 10 m³ of gas, or 50 kWh | A reading is ignored if it means that you used more than this. |
 | **Save photos** | Off | Keeps every photo in your media folder, under `automatic_meter_reader`. The photos of a day become one zip file. An ESP32-CAM needs about 2 GB per year, and nothing is deleted automatically. |
 

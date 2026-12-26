@@ -23,7 +23,7 @@ from .engine.detect import detect_register, snap_quad
 from .engine.geometry import Corners, Crop, to_corners
 from .engine.picture import decode, lens_params
 from .engine.reader import Reader, Reading
-from .engine.recognizer import READABLE, get_recognizer
+from .engine.recognizer import SURE, get_recognizer
 from .meter_setup import DATA_SETUPS, MeterSetup
 
 PANEL_URL = "automatic-meter-reader"
@@ -105,7 +105,7 @@ def _reading_payload(reading: Reading) -> dict[str, Any]:
         "digits": list(reading.digits),
         "confidences": reading.confidences,
         "min_confidence": reading.confidence,
-        "readable_threshold": READABLE,
+        "readable_threshold": SURE,
         "turning": reading.value is not None and reading.digits.endswith("x"),
         "text": reading.text,
         "value": reading.value,

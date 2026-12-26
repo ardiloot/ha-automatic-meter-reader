@@ -21,10 +21,9 @@ from .geometry import (
 from .picture import Picture
 from .recognizer import (
     HEIGHT,
-    NOT_A_DIGIT,
-    READABLE,
     STEP,
     STILL,
+    SURE,
     WIDTH,
     Floats,
     Recognizer,
@@ -313,8 +312,8 @@ def snap_quad(
     check_view = warp(
         picture, homography(check_layout.dst_quad, mapped), check_layout.size
     )
-    shown = recognizer.read_steady(check_view, check_layout.boxes[:-1])[:, :NOT_A_DIGIT]
-    if int((shown.max(axis=1) >= READABLE).sum()) < max(3, digits - 2):
+    _, certain = recognizer.read_steady(check_view, check_layout.boxes[:-1])
+    if int((certain >= SURE).sum()) < max(3, digits - 2):
         return corners, False
     return mapped_corners, True
 
@@ -354,9 +353,9 @@ def detect_register(
         view = warp(picture, homography(layout.dst_quad, quad), layout.size)
         if not recognizer.matches_count(view, layout.boxes):
             continue
-        shown = recognizer.read_steady(view, layout.boxes[:-1])[:, :NOT_A_DIGIT]
-        score = float(shown.max(axis=1).min())
-        if score >= READABLE and score > best_score:
+        _, certain = recognizer.read_steady(view, layout.boxes[:-1])
+        score = float(certain.min())
+        if score >= SURE and score > best_score:
             best_score, best_quad = score, quad
 
     return None if best_quad is None else to_corners(best_quad)

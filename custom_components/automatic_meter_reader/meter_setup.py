@@ -12,7 +12,7 @@ from .const import CAPTURE_TIMEOUT, DOMAIN
 from .engine.geometry import Corners, Crop
 from .engine.picture import Picture, decode, encode, straighten
 from .engine.reader import Calibration, Reading, read_register
-from .engine.recognizer import READABLE
+from .engine.recognizer import SURE
 
 
 @dataclass(slots=True, kw_only=True)
@@ -70,7 +70,7 @@ class MeterSetup:
         """Keep only a clear preview of the current photo for confirmation."""
         self._preview = None
         reading = read_register(self.picture(wide_angle), corners, digits, decimals)
-        if reading.value is not None and reading.confidence >= READABLE:
+        if reading.value is not None and reading.confidence >= SURE:
             self._preview = wide_angle, corners, digits, decimals
             self.reading = reading
         return reading

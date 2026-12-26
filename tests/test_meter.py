@@ -256,7 +256,7 @@ async def test_fix_opens_other_dialogs(
     freezer.tick(timedelta(hours=25))
     coordinator = meter.runtime_data
     coordinator.async_set_updated_data(
-        replace(coordinator.data, digits="00955777", confidences=[0.5] * 8)
+        replace(coordinator.data, digits="00955777", confidences=[0.88] * 8)
     )
     assert (await fix(hass, meter))["step_id"] == "unclear"
     flows = hass.config_entries

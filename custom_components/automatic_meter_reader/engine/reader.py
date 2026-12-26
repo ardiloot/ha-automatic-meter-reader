@@ -21,7 +21,7 @@ from .geometry import (
     warp,
 )
 from .picture import Picture, decode, encode, straighten
-from .recognizer import NOT_A_DIGIT, READABLE, STILL, SURE, Floats, get_recognizer
+from .recognizer import STILL, SURE, Floats, get_recognizer
 
 type Color = tuple[int, int, int]
 
@@ -87,11 +87,10 @@ def _recognize(
 ) -> Reading:
     """Run digit recognition on a rectified register and build the diagnostic image."""
     rec = get_recognizer()
-    shown = rec.read_steady(rectified, boxes)
-    still = float(rec.read_still(rectified, boxes[-1])[shown[-1].argmax()])
-    likely = shown[:, :NOT_A_DIGIT].max(axis=1)
-    confidences = [round(float(value), 3) for value in likely]
-    digits = "".join("0123456789x"[digit] for digit in shown.argmax(axis=1))
+    found, certain = rec.read_steady(rectified, boxes)
+    still = float(rec.read_still(rectified, boxes[-1])[found[-1]])
+    confidences = [round(float(value), 3) for value in certain]
+    digits = "".join("0123456789x"[digit] for digit in found)
     colors = [GREEN if sure >= readable else RED for sure in confidences]
     if confidences[-1] < SURE or still < STILL:
         digits = digits[:-1] + "x"
@@ -120,13 +119,13 @@ def read_register(
     """Rectify and recognize a register directly on a lens-corrected picture."""
     layout = rectified_layout(corners, digits)
     rectified = warp(flat, homography(layout.dst_quad, corners), layout.size)
-    return _recognize(rectified, layout.boxes, decimals, READABLE, alignment=1.0)
+    return _recognize(rectified, layout.boxes, decimals, SURE, alignment=1.0)
 
 
 class Reader:
     """Stabilize and read routine camera snapshots using a meter's calibration."""
 
-    def __init__(self, calibration: Calibration, readable: float = READABLE) -> None:
+    def __init__(self, calibration: Calibration, readable: float = SURE) -> None:
         """Prepare the reader for routine pictures of one meter."""
         self._calibration = calibration
         self._readable = readable

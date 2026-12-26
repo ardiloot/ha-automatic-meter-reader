@@ -43,6 +43,7 @@ from custom_components.automatic_meter_reader.engine.reader import (
 )
 from custom_components.automatic_meter_reader.engine.recognizer import (
     HEIGHT,
+    NOT_A_DIGIT,
     WIDTH,
     Floats,
     get_recognizer,
@@ -370,7 +371,31 @@ def test_guess(monkeypatch: pytest.MonkeyPatch) -> None:
 
     recognizer = get_recognizer()
     monkeypatch.setattr(recognizer, "read", read)
-    assert recognizer.read_steady(load("gas_dark"), box).argmax() == 8
+    digits, sure = recognizer.read_steady(load("gas_dark"), box)
+    assert (digits, sure) == (8, 1)
+
+
+@pytest.mark.parametrize(
+    ("here", "digit", "sure"),
+    [({9: 0.7, 8: 0.3}, 9, 0.65), ({NOT_A_DIGIT: 1}, NOT_A_DIGIT, 0)],
+)
+def test_sure(
+    monkeypatch: pytest.MonkeyPatch, here: dict[int, float], digit: int, sure: float
+) -> None:
+    """Test that a digit is only sure when no other one is likely."""
+    box = np.array([[100, 50, 40, 64]], dtype=np.float32)
+
+    def read(_: Picture, boxes: Floats) -> Floats:
+        shown = np.zeros((*boxes.shape[:-1], 11), dtype=np.float32)
+        higher = boxes[..., 1] < box[0, 1]
+        shown[higher, 9] = 0.95
+        for likely, value in here.items():
+            shown[~higher, likely] = value
+        return shown
+
+    recognizer = get_recognizer()
+    monkeypatch.setattr(recognizer, "read", read)
+    assert recognizer.read_steady(load("gas_dark"), box) == (digit, pytest.approx(sure))
 
 
 def test_later_photo() -> None:
