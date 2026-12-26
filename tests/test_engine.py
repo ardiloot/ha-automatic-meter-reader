@@ -408,7 +408,7 @@ class Meter(ReadingFilter):
         self,
         value: float,
         *,
-        unclear: int | None = None,
+        unclear: int | tuple[int, ...] = (),
         between: int | None = None,
         alignment: float = 1,
     ) -> tuple[str, float | None]:
@@ -417,7 +417,10 @@ class Meter(ReadingFilter):
         digits = f"{round(value * 10**self._decimals):08}"
         if between is not None:
             digits = f"{digits[:between]}x{digits[between + 1 :]}"
-        confidences = [0.6 if wheel == unclear else 1.0 for wheel in range(8)]
+        unclear = unclear if isinstance(unclear, tuple) else (unclear,)
+        confidences = [0.6 if wheel in unclear else 1.0 for wheel in range(8)]
+        if between is not None:
+            confidences[between] = 0.2
         reading = Reading(
             digits=digits,
             text="",
@@ -438,27 +441,54 @@ def test_filter() -> None:
     assert evaluate(100.005) == ("accepted", 100.005)  # unchanged valid reading
     assert evaluate(100.000) == ("accepted", 100.005)  # turning last wheel slack
     assert evaluate(100.5) == ("accepted", 100.5)
-    assert evaluate(100.61, between=5) == ("indeterminate_digit", 100.5)
-    assert evaluate(100.5, between=5) == ("accepted", 100.5)
+    assert evaluate(100.61, between=5, unclear=6) == ("indeterminate_digit", 100.5)
     assert evaluate(100.6, alignment=0.1) == ("rejected_alignment", 100.5)
     assert evaluate(170) == ("rejected_jump", 100.5)
     assert evaluate(100.6) == ("accepted", 100.6)
 
 
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [("unclear", "rejected_low_confidence"), ("between", "indeterminate_digit")],
+)
+def test_filter_stopped_wheel(state: str, reason: str) -> None:
+    """Test that an unclear digit can confirm the total, but never changes it."""
+    evaluate = Meter().read
+    assert evaluate(966.799) == ("accepted", 966.799)
+    # The meter stopped while its wheels turn
+    assert evaluate(966.800, **{state: 5}) == ("accepted", 966.799)
+    assert evaluate(966.800) == ("accepted", 966.8)
+    # Something was used, but it is not clear how much
+    assert evaluate(966.913, **{state: 5}) == (reason, 966.8)
+    assert evaluate(965.900, **{state: 5}) == (reason, 966.8)
+    assert evaluate(966.913) == ("accepted", 966.913)
+
+
+def test_filter_unclear_digit_that_did_not_change() -> None:
+    """Test that dirt on the first digits does not stop the readings."""
+    evaluate = Meter().read
+    assert evaluate(966.758) == ("accepted", 966.758)
+    assert evaluate(967.913, unclear=(0, 1, 3)) == ("accepted", 967.913)
+    # After a digit that changed, the same digit can also be a wrong one
+    assert evaluate(968.923, unclear=5) == ("rejected_low_confidence", 967.913)
+
+
+def test_filter_unclear_wheel_at_the_start() -> None:
+    """Test that the first total has no unclear digit."""
+    assert Meter().read(966.758, unclear=6) == ("rejected_low_confidence", None)
+
+
 def test_filter_never_accepts_repeated_implausible() -> None:
     """Test that repeated implausible or low-confidence readings are never accepted."""
     evaluate = Meter().read
-    assert evaluate(100.5) == ("accepted", 100.5)
-    # Unchanged digit below threshold still keeps valid reading
-    assert evaluate(100.6, unclear=3) == ("accepted", 100.6)
-    # Repeated low-confidence change must never be silently accepted
+    assert evaluate(100.55) == ("accepted", 100.55)
     for _ in range(5):
-        assert evaluate(100.7, unclear=5) == ("rejected_low_confidence", 100.6)
+        assert evaluate(100.71, unclear=(5, 6)) == ("rejected_low_confidence", 100.55)
     # Repeated regression or jump must never be silently accepted
     for _ in range(5):
-        assert evaluate(0.2) == ("rejected_regression", 100.6)
+        assert evaluate(0.2) == ("rejected_regression", 100.55)
     for _ in range(5):
-        assert evaluate(900.0) == ("rejected_jump", 100.6)
+        assert evaluate(900.0) == ("rejected_jump", 100.55)
 
 
 def test_filter_impossible_jump_stays_rejected() -> None:
