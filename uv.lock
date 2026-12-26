@@ -1083,7 +1083,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "homeassistant", specifier = ">=2026.12.0" },
-    { name = "meter-digits-recognizer", specifier = "==0.3.0" },
+    { name = "meter-digits-recognizer", specifier = "==0.4.0" },
     { name = "numpy", specifier = ">=2.0" },
 ]
 
@@ -1561,14 +1561,14 @@ wheels = [
 
 [[package]]
 name = "meter-digits-recognizer"
-version = "0.3.0"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/80/ae/f1c436d256ba67ce92f3e8117fd8797a66f90728f0321eadb4d14ee6509c/meter_digits_recognizer-0.3.0.tar.gz", hash = "sha256:1f480975c73475155745643ee65071ac05c37c5cf93bc3c5fcb2990a74b56e36", size = 1133614, upload-time = "2026-12-23T23:00:59.723Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4c/52/04be0d1ec29496ee26f4b362fcbe6e525fc19ab072bbcaf6208f0e439c6c/meter_digits_recognizer-0.4.0.tar.gz", hash = "sha256:ab63b365d8f95c912c6e50657a21614f4789ef2a1dbee9a313b6eead261fc540", size = 1142413, upload-time = "2026-12-26T11:43:08.546Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/86/1e/3b2e75670c89c02548a61c34f51e7439fc6e9a7bfce1ea5f3e9d10a11d83/meter_digits_recognizer-0.3.0-py3-none-any.whl", hash = "sha256:cdcb03d2a8d33e31693b915b62926a19c9295b96ee7bf88b6da4035627151719", size = 1116147, upload-time = "2026-12-23T23:00:58.104Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/95/cf0f10c0b468777ebd64dee28a9362d82ca5de6e68dec5e374246a91b653/meter_digits_recognizer-0.4.0-py3-none-any.whl", hash = "sha256:71d9dea6d95025424a3d7bd5387e596a693a622cd66095a73d1a6be279dec795", size = 1116296, upload-time = "2026-12-26T11:43:07.231Z" },
 ]
 
 [[package]]

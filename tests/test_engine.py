@@ -76,6 +76,7 @@ def two_taps(meter: RealMeter) -> Corners:
         "gas_dark",
         "gas_apator",
         "electricity_normal",
+        "electricity_pafal",
     ],
 )
 def test_two_taps(name: str) -> None:
