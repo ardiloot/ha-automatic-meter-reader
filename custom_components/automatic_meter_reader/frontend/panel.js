@@ -193,7 +193,7 @@ const HTML = `
           <button class="round" id="btnFineR" type="button" aria-label="Rotate 0.1 degree right">+</button>
           <span class="angle" id="valAngle">0°</span>
         </div>
-        <div class="tool crop"><span class="name">Crop</span><span>Draw a box around the meter.</span></div>
+        <div class="tool crop"><span class="name">Crop</span><span>Draw a box around the digits.</span></div>
       </div>
       <div class="foot">
         <button id="btnRetake" type="button">New photo</button>
