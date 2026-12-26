@@ -1,9 +1,9 @@
 """Fixtures for the tests."""
 
 from collections.abc import AsyncGenerator
+from functools import cache
 import os
 from pathlib import Path
-from typing import Any
 
 import pytest
 from pytest_homeassistant.common import (
@@ -16,21 +16,32 @@ from pytest_homeassistant.common import (
 # the integration below imports NumPy.
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
-from custom_components.automatic_meter_reader.const import DOMAIN
-from custom_components.automatic_meter_reader.engine.detect import detect_register
-from custom_components.automatic_meter_reader.engine.picture import decode, straighten
-from custom_components.automatic_meter_reader.engine.reader import Calibration
-from custom_components.automatic_meter_reader.engine.recognizer import get_recognizer
+from meters import METERS, photo
+
+from custom_components.automatic_meter_reader import coordinator
+from custom_components.automatic_meter_reader.const import DOMAIN, METER_TYPES
+from custom_components.automatic_meter_reader.engine.reader import (
+    Calibration,
+    Reader,
+    Reading,
+)
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 
-PHOTOS = Path(__file__).parent / "photos"
+
+@cache
+def read_once(calibration: Calibration, readable: float, data: bytes) -> Reading:
+    """Save time, because most of these tests show the same photos."""
+    return Reader(calibration, readable).read(data)
 
 
-def photo(name: str) -> bytes:
-    """Return a photo of a meter."""
-    return (PHOTOS / f"{name}.jpg").read_bytes()
+class ReaderWithMemory(Reader):
+    """A reader that reads every photo only once."""
+
+    def read(self, data: bytes) -> Reading:
+        """Return the reading for a photo."""
+        return read_once(self._calibration, self._readable, data)
 
 
 class MeterCamera:
@@ -73,8 +84,11 @@ async def setup_ha(
 
 
 @pytest.fixture
-async def camera(hass: HomeAssistant, tmp_path: Path) -> AsyncGenerator[MeterCamera]:
+async def camera(
+    hass: HomeAssistant, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncGenerator[MeterCamera]:
     """Return a camera that looks at a water meter."""
+    monkeypatch.setattr(coordinator, "Reader", ReaderWithMemory)
     file = tmp_path / "camera.jpg"
     file.write_bytes(photo("water_upright"))
     entry = MockConfigEntry(
@@ -89,41 +103,28 @@ async def camera(hass: HomeAssistant, tmp_path: Path) -> AsyncGenerator[MeterCam
     yield MeterCamera("camera.meter_camera", device.id, file)
 
 
-@pytest.fixture(scope="session")
-def calibration() -> dict[str, Any]:
-    """Return the calibration for the photo of the upright water meter."""
-    raw = photo("water_upright")
-    flat = straighten(decode(raw), True)
-    corners = detect_register(get_recognizer(), flat, 8)
-    assert corners is not None
-    return Calibration(
-        picture=raw,
-        wide_angle=True,
-        rot90=0,
-        fine_deg=0,
-        crop=(0.0, 0.0, 1.0, 1.0),
-        corners=corners,
-        digits=8,
-        decimals=3,
-    ).as_dict()
-
-
-@pytest.fixture
-async def meter(
-    hass: HomeAssistant, camera: MeterCamera, calibration: dict[str, Any]
+async def add_meter(
+    hass: HomeAssistant, camera: MeterCamera, name: str, meter_type: str
 ) -> MockConfigEntry:
-    """Return a water meter that was added with the dialog."""
+    """Return a real meter that was added with the dialog."""
+    camera.show(photo(METERS[name].photo))
     entry = MockConfigEntry(
         domain=DOMAIN,
-        title="Water meter",
+        title=METER_TYPES[meter_type].name,
         data={
             "camera": camera.entity_id,
-            "meter_type": "water",
-            "unit_of_measurement": "m³",
-            "calibration": calibration,
+            "meter_type": meter_type,
+            "unit_of_measurement": METER_TYPES[meter_type].units[0],
+            "calibration": METERS[name].calibration.as_dict(),
         },
     )
     entry.add_to_hass(hass)
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     return entry
+
+
+@pytest.fixture
+async def meter(hass: HomeAssistant, camera: MeterCamera) -> MockConfigEntry:
+    """Return a water meter."""
+    return await add_meter(hass, camera, "water_upright", "water")

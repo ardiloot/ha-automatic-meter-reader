@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { setTimeout as tick } from "node:timers/promises";
 
@@ -59,6 +60,94 @@ for (const action of ["retake", "lens change"]) {
   });
 }
 
+test("only a clear reading can be saved, and the last wheel can be turning", async () => {
+  const panel = markedPanel();
+  for (const [reading, status, disabled] of [
+    [{ ...clear, min_confidence: 0.8 }, /unclear/, true],
+    [{ ...clear, turning: true }, /last wheel is turning/, false],
+  ]) {
+    panel._api = async () => reading;
+    await panel._read();
+    assert.match(panel.$("readingStatus").textContent, status);
+    assert.equal(panel.$("btnSave").disabled, disabled);
+  }
+});
+
+test("Save sends what is shown, once", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const panel = markedPanel(), sent = [];
+  panel._api = async (action, body) => { sent.push([action, structuredClone(body)]); return clear; };
+  panel._loadImg(true);
+  Object.assign(panel._st, {
+    wideAngle: true, rot90: 270, fineDeg: 1.3, crop: { x: 0.1, y: 0.2, w: 0.5, h: 0.4 }, digits: 7, decimals: 1,
+  });
+  const marks = { wide_angle: true, corners: structuredClone(panel._st.corners), digits: 7, decimals: 1 };
+  await panel._read();
+  await Promise.all([panel._save(), panel._save()]);
+  assert.deepEqual(sent, [
+    ["recognize", marks], ["save", { ...marks, rot90: 270, fine_deg: 1.3, crop: [0.1, 0.2, 0.5, 0.4] }],
+  ]);
+  assert.equal(panel.$("btnSave").textContent, "Saved");
+});
+
+test("a failed Save can be tried again", async () => {
+  const panel = markedPanel();
+  await panel._read();
+  panel._api = async () => { throw { body: { message: "Check the current reading" } }; };
+  await panel._save();
+  assert.match(panel.$("readingStatus").textContent, /Check the current reading/);
+  assert.equal(panel.$("btnSave").textContent, "Save");
+  assert.equal(panel.$("btnSave").disabled, false);
+});
+
+test("marks stay on the digits when the lens correction changes", async () => {
+  const panel = markedPanel(), before = structuredClone(panel._st.corners);
+  const lens = new URL("../custom_components/automatic_meter_reader/engine/wide_angle.json", import.meta.url);
+  panel._st.lens = JSON.parse(readFileSync(lens));
+  const near = (a, b) => assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.5, `${a} is not ${b}`);
+  await panel.$("lensCorrection").onchange({ target: { value: "wide_angle_120" } });
+  near(panel._st.corners[0], [58.44, 102.75]);  // The same as in engine/picture.py
+  await panel.$("lensCorrection").onchange({ target: { value: "none" } });
+  panel._st.corners.forEach((corner, i) => near(corner, before[i]));
+});
+
+test("a new photo of another size needs new marks", async () => {
+  const panel = markedPanel();
+  panel._loadImg = wide => panel._imgs.set(wide, { width: 1600, height: 1200 });
+  await panel.$("btnRetake").onclick();
+  assert.equal(panel._st.corners, null);
+});
+
+test("another number of digits makes new boxes between the same taps", async () => {
+  const panel = markedPanel(), sent = [];
+  panel._api = async (action, body) => { sent.push([action, body]); return clear; };
+  panel._st.ends = [[110, 150], [550, 150]];
+  panel.$("btnDigDec").onclick();
+  const [[action, { digits, corners }]] = sent;
+  assert.deepEqual([action, digits], ["snap", 7]);
+  assert.ok(Math.abs(corners[3][1] - corners[0][1] - 1.12 * 440 / 6) < 0.01);
+  for (let i = 0; i < 5; i++) { panel.$("btnDigDec").onclick(); panel.$("btnDecInc").onclick(); }
+  assert.deepEqual([panel._st.digits, panel._st.decimals], [4, 3]);
+  await tick(5);
+});
+
+for (const late of ["answer", "failure"]) {
+  test(`a late ${late} of the search is ignored after Start over`, async () => {
+    const panel = markedPanel(), { corners } = panel._st;
+    panel.$("btnClear").onclick();
+    let finish;
+    panel._api = () => new Promise((resolve, reject) => {
+      finish = () => late === "answer" ? resolve({ found: true, corners }) : reject(new Error());
+    });
+    const search = panel.$("btnDetect").onclick();
+    panel.$("btnClear").onclick();
+    finish();
+    await search;
+    assert.equal(panel._st.corners, null);
+    assert.equal(panel._st.banner, null);
+  });
+}
+
 test("a decimal change preserves perspective and a failed read blocks Save", async () => {
   const panel = markedPanel();
   const corners = structuredClone(panel._st.corners);
@@ -74,6 +163,68 @@ test("a decimal change preserves perspective and a failed read blocks Save", asy
   assert.equal(panel.$("btnSave").disabled, true);
   assert.match(panel.$("readingStatus").textContent, /Recognition failed/);
   assert.doesNotMatch(panel.$("say").innerHTML, /Save/);
+});
+
+test("two taps mark the digits", async () => {
+  const panel = markedPanel(), canvas = panel.$("s2Canvas");
+  const exact = [[90, 118], [570, 118], [570, 182], [90, 182]];
+  const sent = [];
+  panel._api = async (action, body) => {
+    sent.push([action, structuredClone(body.corners)]);
+    return action === "snap" ? { snapped: true, corners: exact } : clear;
+  };
+  panel.$("btnClear").onclick();
+  assert.match(panel.$("say").innerHTML, /first digit/);
+  for (const clientX of [110, 550]) {
+    assert.equal(panel.$("btnSave").disabled, true);
+    canvas.onpointerdown({ pointerId: 1, clientX, clientY: 150 });
+    canvas.onpointerup({ pointerId: 1 });
+  }
+  await tick(5);
+  const [[first, rough], [second, marks]] = sent;
+  assert.deepEqual([first, second], ["snap", "recognize"]);
+  // The boxes reach half a digit past the taps
+  assert.ok(rough[0][0] < 110 && rough[1][0] > 550 && rough[0][1] < 150 && rough[3][1] > 150);
+  assert.deepEqual(marks, exact);
+  assert.match(panel.$("readingNum").textContent, /955\.629/);
+  assert.equal(panel.$("btnSave").disabled, false);
+});
+
+for (const found of [true, false]) {
+  test(`Find automatically ${found ? "marks the digits" : "asks to tap when it finds nothing"}`, async () => {
+    const panel = markedPanel(), { corners } = panel._st;
+    panel.$("btnClear").onclick();
+    panel._api = async action => action === "detect" ? { found, corners } : clear;
+    await panel.$("btnDetect").onclick();
+    await tick(5);
+    assert.deepEqual(panel._st.corners, found ? corners : null);
+    assert.equal(panel.$("btnSave").disabled, !found);
+    if (!found) assert.match(panel._st.banner.text, /Tap them instead/);
+  });
+}
+
+test("a box drawn on the photo crops it, and a quarter turn takes it along", () => {
+  const panel = markedPanel(), canvas = panel.$("s1Canvas");
+  panel.$("btnBack").onclick();
+  panel._view = () => ({ fw: 800, fh: 600, s2o: p => p, o2s: p => p });
+  const drag = (from, to) => {
+    const e = ([clientX, clientY]) => ({ pointerId: 1, isPrimary: true, clientX, clientY });
+    canvas.onpointerdown(e(from));
+    canvas.onpointermove(e(to));
+    canvas.onpointerup(e(to));
+  };
+  drag([200, 150], [600, 300]);
+  assert.deepEqual(panel._st.crop, { x: 0.25, y: 0.25, w: 0.5, h: 0.25 });
+  const percent = () => Object.values(panel._st.crop).map(v => Math.round(v * 100));
+  // Move it, then make it larger at the bottom right
+  drag([400, 200], [480, 260]);
+  assert.deepEqual(percent(), [35, 35, 50, 25]);
+  drag([680, 360], [760, 480]);
+  assert.deepEqual(percent(), [35, 35, 60, 45]);
+  panel.$("btnRot90").onclick();
+  assert.deepEqual(percent(), [20, 35, 45, 60]);
+  panel.$("btnReset").onclick();
+  assert.deepEqual(panel._st.crop, { x: 0, y: 0, w: 1, h: 1 });
 });
 
 test("moving the first mark does not place or read the last one", () => {

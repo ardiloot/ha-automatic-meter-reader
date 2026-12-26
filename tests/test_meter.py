@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
 
-from conftest import MeterCamera, photo, restart
+from conftest import MeterCamera, add_meter, restart
 from freezegun.api import FrozenDateTimeFactory
+from meters import photo
 import pytest
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant.components.diagnostics import (
@@ -58,6 +59,9 @@ async def test_camera_offline(
         await hass.services.async_call("button", "press", READ_NOW, blocking=True)
     assert await next_reading() == "unavailable"
     assert state_of(hass, READ_NOW["entity_id"]).state != "unavailable"
+    for broken in (photo("water_upright")[:20000], b"Not found"):
+        camera.show(broken)
+        assert await next_reading(minutes=1) == "unavailable"
 
     # Another view, so there is nothing to read
     camera.show(photo("gas_dark"))
@@ -66,6 +70,28 @@ async def test_camera_offline(
     camera.show(photo("water_upright"))
     assert await next_reading() == "955.629"
     assert state_of(hass, TOTAL).attributes["filter_status"] == "accepted"
+
+
+async def test_gas_meter_in_winter(
+    hass: HomeAssistant, camera: MeterCamera, freezer: FrozenDateTimeFactory
+) -> None:
+    """Test photos of a real gas meter from three days, and an old one again."""
+    await add_meter(hass, camera, "gas_dark", "gas")
+    for name, total, status in (
+        ("gas_dark", 248.27, "accepted"),
+        ("gas_turning_1", 252.13, "accepted"),
+        ("gas_turning_2", 254.98, "accepted"),
+        ("gas_dark", 254.98, "rejected_regression"),
+    ):
+        camera.show(photo(name) + b"new")
+        freezer.tick(timedelta(hours=25))
+        await hass.services.async_call(
+            "button", "press", {"entity_id": "button.gas_meter_read_now"}, blocking=True
+        )
+        state = state_of(hass, "sensor.gas_meter_total")
+        assert state.attributes["filter_status"] == status
+        # The last wheel is turning
+        assert float(state.state) == pytest.approx(total, abs=0.01)
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -229,6 +255,7 @@ async def test_pictures(
 ) -> None:
     """Test the diagnostic picture entity, including the alignment-failure fallback."""
     client = await hass_client()
+    taken_at = state_of(hass, "image.water_meter_picture").state
     response = await client.get("/api/image_proxy/image.water_meter_picture")
     assert response.status == 200
     good_size = len(await response.read())
@@ -238,6 +265,8 @@ async def test_pictures(
     camera.show(photo("gas_dark"))
     await hass.services.async_call("button", "press", READ_NOW, blocking=True)
     assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_alignment"
+    # A new time makes the browser load the new picture
+    assert state_of(hass, "image.water_meter_picture").state > taken_at
     response = await client.get("/api/image_proxy/image.water_meter_picture")
     assert response.status == 200
     assert len(await response.read()) > good_size
@@ -268,9 +297,9 @@ async def test_device(
         parent_device_id=whole.id,
     )
     for camera_device_id, linked_to in (
-        (whole.id, whole.id),
-        (part.id, whole.id),
         (None, None),
+        (part.id, whole.id),
+        (whole.id, whole.id),
     ):
         entities.async_update_entity(camera.entity_id, device_id=camera_device_id)
         await hass.config_entries.async_reload(meter.entry_id)
@@ -343,6 +372,7 @@ async def test_problems_at_the_start(
     del hass_storage[f"{DOMAIN}.{meter.entry_id}"]
     await hass.config_entries.async_reload(meter.entry_id)
     assert meter.state is ConfigEntryState.SETUP_ERROR
+    assert meter.error_reason_translation_key == "not_calibrated"
 
 
 async def test_renamed(hass: HomeAssistant, meter: MockConfigEntry) -> None:
@@ -353,36 +383,46 @@ async def test_renamed(hass: HomeAssistant, meter: MockConfigEntry) -> None:
     assert state_of(hass, TOTAL).state == "955.629"
 
 
-async def test_new_entity_id(hass: HomeAssistant, meter: MockConfigEntry) -> None:
+async def test_new_entity_id(
+    hass: HomeAssistant, camera: MeterCamera, meter: MockConfigEntry
+) -> None:
     """Test that the total does not revert to the confirmed value after rename."""
     data = {**meter.data, "total": 955.0}
     hass.config_entries.async_update_entry(meter, data=data)
     await hass.async_block_till_done()
     assert state_of(hass, TOTAL).state == "955.629"
+    camera.show(photo("gas_dark"))  # Nothing to read
+    await hass.services.async_call("button", "press", READ_NOW, blocking=True)
     er.async_get(hass).async_update_entity(TOTAL, new_entity_id="sensor.cellar")
     await hass.async_block_till_done()
     assert state_of(hass, "sensor.cellar").state == "955.629"
 
 
+@pytest.mark.parametrize(
+    "setting", [{"options": {"update_interval": 0}}, {"pref_disable_polling": True}]
+)
 async def test_polling_disabled(
     hass: HomeAssistant,
     camera: MeterCamera,
     meter: MockConfigEntry,
     freezer: FrozenDateTimeFactory,
+    setting: dict[str, Any],
 ) -> None:
-    """Test turning automatic readings off (0 min) while Read now still works."""
+    """Test turning automatic readings off while Read now still works."""
     camera.unplug()
-    hass.config_entries.async_update_entry(meter, options={"update_interval": 0})
+    hass.config_entries.async_update_entry(meter, **setting)
+    await hass.config_entries.async_reload(meter.entry_id)
     await hass.async_block_till_done()
-    assert meter.runtime_data.update_interval is None
     assert state_of(hass, TOTAL).state == "955.629"
 
-    # Neither starting nor advancing time takes a photo
+    # Neither starting, nor a failed photo, nor advancing time takes a photo
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call("button", "press", READ_NOW, blocking=True)
     camera.show(photo("gas_dark"))
     freezer.tick(timedelta(hours=2))
     async_fire_time_changed(hass)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert "last_capture" not in state_of(hass, TOTAL).attributes
+    assert state_of(hass, TOTAL).state == "unavailable"
 
     # Manual Read now still captures and reads immediately
     await hass.services.async_call("button", "press", READ_NOW, blocking=True)
