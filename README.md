@@ -13,7 +13,7 @@ Point a camera at your water, gas, or electricity meter, and Home Assistant read
 
 - Home Assistant 2026.12 or newer.
 - A meter with **digits on wheels**. Dials and digital displays are not supported.
-- A **camera** in Home Assistant that shows the digits sharp and well lit. The meter can be a small part of the photo, sideways, or seen at an angle of up to about 30 degrees. The row of digits should be at least 200 pixels wide.
+- A **camera** in Home Assistant that shows the digits sharp, well lit, and not mirrored. The meter can be a small part of the photo, sideways, or seen at an angle of up to about 30 degrees. The row of digits should be at least 200 pixels wide.
 
 No camera yet? An ESP32-CAM (AI-Thinker) also works in the dark, because it turns on its flash for every photo. Install [meter-camera.yaml](esphome/meter-camera.yaml) on it with [ESPHome](https://esphome.io), and add it to Home Assistant. Turn the lens slightly counterclockwise to focus on something close, and lower **Flash brightness** if there is glare.
 
