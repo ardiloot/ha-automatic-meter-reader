@@ -310,6 +310,21 @@ def test_picture_shows_the_move() -> None:
     assert line.mean() < len(picture) / 2 - 20
 
 
+def test_time_on_picture() -> None:
+    """Test that the time is in the lower left corner, also without digits."""
+    for name in ("water_upright", "gas_dark"):
+        reader, raw = reader_for("water_upright"), photo(name)
+        plain, stamped = (
+            decode(reader.read(raw, stamp).picture).astype(int)
+            for stamp in ("", "2026-12-26 23:33:29")
+        )
+        rows, columns = np.nonzero(np.abs(stamped - plain).max(axis=2) > 60)
+        height, width = plain.shape[:2]
+        assert len(rows) > 500
+        assert rows.min() > height * 0.88
+        assert columns.max() < width * 0.33
+
+
 def test_other_view_and_fallback_picture() -> None:
     """Test unrelated views fail alignment and produce the full-picture fallback."""
     picture, reader = load("water_upright"), reader_for("water_upright")

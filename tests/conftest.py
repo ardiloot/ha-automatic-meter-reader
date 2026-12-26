@@ -39,8 +39,8 @@ def read_once(calibration: Calibration, readable: float, data: bytes) -> Reading
 class ReaderWithMemory(Reader):
     """A reader that reads every photo only once."""
 
-    def read(self, data: bytes) -> Reading:
-        """Return the reading for a photo."""
+    def read(self, data: bytes, stamp: str = "") -> Reading:
+        """Return the reading for a photo, without the time."""
         return read_once(self._calibration, self._readable, data)
 
 

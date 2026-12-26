@@ -45,7 +45,7 @@ Your meter is now a device with:
 | Name | What it is |
 | --- | --- |
 | **Total** | The number on your meter |
-| **Picture** | The last photo, with the digits as they were read |
+| **Picture** | The last photo and its time, with the digits as they were read |
 | **Read now** | A button that reads the meter right away |
 | **Confidence** | How clear the digits were (disabled by default) |
 
@@ -121,13 +121,14 @@ If a step fails, the reading is ignored, and the total stays as it is until the 
 **The total stays the same.** Either nothing was used, or the last readings were ignored. Look at **Picture** on the device page:
 
 - **All good:** green digits are clear. The last one is often yellow, because its wheel is turning.<br>
-  <img src="docs/picture-good.jpg" width="340" alt="Green boxes around seven digits, and a yellow box around the last wheel, which is between two digits">
+  <img src="docs/picture-good.jpg" width="400" alt="Green boxes around seven digits, and a yellow box around the last wheel, which is between two digits. The date and time are in the lower left corner.">
+- **The time in the corner is old:** the camera repeats its last photo. Restart it.
 - **A digit is unclear:** if it changed, the total waits until it is clear again. Often a wheel just stopped between two digits. If it stays red, clean the glass or improve the light.<br>
-  <img src="docs/picture-unclear.jpg" width="340" alt="A red box around a wheel that stopped between two digits, and green boxes around the others">
+  <img src="docs/picture-unclear.jpg" width="400" alt="A red box around a wheel that stopped between two digits, and green boxes around the others">
 - **The camera moved:** the boxes followed. The blue line shows where the digits were during setup.<br>
-  <img src="docs/picture-moved.jpg" width="340" alt="Green boxes on the digits, and a blue line that is a little turned and shifted">
+  <img src="docs/picture-moved.jpg" width="400" alt="Green boxes on the digits, and a blue line that is a little turned and shifted">
 - **The digits were not found:** the camera moved too far, or the photo is dark or blurred. Move the camera back until the blue line is around the digits, or select **Reconfigure**.<br>
-  <img src="docs/picture-lost.jpg" width="340" alt="The photo without boxes, and a blue line far above the digits">
+  <img src="docs/picture-lost.jpg" width="400" alt="The photo without boxes, and a blue line far above the digits">
 
 For the exact reason, open **Total** and select **Details** in the `⋮` menu. **Last valid reading** shows when the last good reading was, and **Filter status** what happened to the last photo:
 

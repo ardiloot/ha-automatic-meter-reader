@@ -20,6 +20,7 @@ from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.automatic_meter_reader.const import DOMAIN
 from custom_components.automatic_meter_reader.engine.picture import decode
+from custom_components.automatic_meter_reader.engine.reader import Reading
 from homeassistant.components.repairs import (
     DOMAIN as REPAIRS,
     RepairsFlowResult,
@@ -414,6 +415,33 @@ async def test_pictures(
     response = await client.get("/api/image_proxy/image.water_meter_picture")
     assert response.status == 200
     assert len(await response.read()) > good_size
+
+
+async def test_time_on_picture(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Test that a camera that repeats its last photo also repeats its time."""
+    coordinator, stamps = meter.runtime_data, []
+
+    def read(_: bytes, stamp: str) -> Reading:
+        stamps.append(stamp)
+        return coordinator.data
+
+    monkeypatch.setattr(coordinator._reader, "read", read)
+    picture = "image.water_meter_picture"
+    for new_photo in (True, False, False, True):
+        before = state_of(hass, picture).state
+        freezer.move_to(f"2027-03-01 12:0{len(stamps)}:07-08:00")
+        if new_photo:
+            camera.show(photo("water_upright") + os.urandom(8))
+        await hass.services.async_call("button", "press", READ_NOW, blocking=True)
+        assert (state_of(hass, picture).state != before) is new_photo
+    first, last = "2027-03-01 12:00:07", "2027-03-01 12:03:07"
+    assert stamps == [first, first, first, last]
 
 
 async def test_diagnostics(

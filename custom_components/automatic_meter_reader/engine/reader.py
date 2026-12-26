@@ -84,6 +84,7 @@ def _recognize(
     alignment: float,
     before: Corners | None = None,
     fallback: Picture | None = None,
+    stamp: str = "",
 ) -> Reading:
     """Run digit recognition on a rectified register and build the diagnostic image."""
     rec = get_recognizer()
@@ -109,7 +110,7 @@ def _recognize(
         confidences=confidences,
         confidence=min(confidences[:-1]) if len(confidences) > 1 else confidences[0],
         alignment=round(alignment, 3),
-        picture=encode(diagnostic),
+        picture=encode(_stamp(diagnostic, stamp)),
     )
 
 
@@ -146,7 +147,7 @@ class Reader:
             return None
         return to_corners(transform_points(matrix, self._layout.dst_quad))
 
-    def read(self, data: bytes) -> Reading:
+    def read(self, data: bytes, stamp: str = "") -> Reading:
         """Capture-to-reading pipeline: lens correct, stabilize, single-warp, read."""
         cal = self._calibration
         flat = straighten(decode(data), cal.wide_angle)
@@ -164,7 +165,24 @@ class Reader:
             alignment,
             before=to_corners(transform_points(np.linalg.inv(matrix), cal.corners)),
             fallback=fallback,
+            stamp=stamp,
         )
+
+
+def _stamp(picture: Picture, text: str) -> Picture:
+    """Write when the photo was taken in the lower left corner."""
+    image = Image.fromarray(np.ascontiguousarray(picture))
+    size = image.width / 32
+    ImageDraw.Draw(image).text(
+        (size / 2, image.height - size / 2),
+        text,
+        fill="white",
+        font=ImageFont.load_default(size),
+        anchor="lb",
+        stroke_width=size / 16,
+        stroke_fill="black",
+    )
+    return np.asarray(image)
 
 
 def _outline_fallback(flat: Picture, corners: Corners, rot90: int) -> Picture:
