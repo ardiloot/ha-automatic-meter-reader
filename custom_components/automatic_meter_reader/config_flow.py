@@ -37,6 +37,7 @@ from .const import (
     CONF_MAX_INCREASE_PER_HOUR,
     CONF_METER_TYPE,
     CONF_MIN_CONFIDENCE,
+    CONF_SAVE_PHOTOS,
     CONF_TOTAL,
     CONF_UPDATE_INTERVAL,
     DEFAULT_MIN_CONFIDENCE,
@@ -147,18 +148,20 @@ class AutomaticMeterReaderConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Repeat setup for an existing meter without changing it until confirmed."""
         entry = self._get_reconfigure_entry()
+        self._current = await async_load_calibration(self.hass, entry.entry_id)
         if user_input is not None:
             self._data = {
                 **entry.data,
+                **user_input,
                 CONF_UPDATE_INTERVAL: update_interval_minutes(
                     entry.data, entry.options
                 ),
-                **user_input,
             }
             if user_input[CONF_CAMERA] != entry.data[CONF_CAMERA]:
                 self._current = None  # old camera geometry does not apply to a new one
-            return await self.async_step_unit()
-        self._current = await async_load_calibration(self.hass, entry.entry_id)
+            # A repair has all the answers already, it only needs new marks
+            known = CONF_UNIT_OF_MEASUREMENT in user_input
+            return await self.async_step_unit(self._data if known else None)
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(METER_SCHEMA, entry.data),
@@ -263,7 +266,7 @@ class AutomaticMeterReaderConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class AutomaticMeterReaderOptionsFlow(OptionsFlow):
-    """Reading schedule and filter thresholds for a meter."""
+    """Reading schedule, filter thresholds, and photo archive of a meter."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -303,6 +306,7 @@ class AutomaticMeterReaderOptionsFlow(OptionsFlow):
                         unit_of_measurement=f"{unit}/h",
                     )
                 ),
+                probatio.Required(CONF_SAVE_PHOTOS, default=False): bool,
             }
         )
         return self.async_show_form(

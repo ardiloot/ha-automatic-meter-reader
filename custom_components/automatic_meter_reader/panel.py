@@ -22,8 +22,8 @@ from .const import DOMAIN
 from .engine.detect import detect_register, snap_quad
 from .engine.geometry import Corners, Crop, to_corners
 from .engine.picture import decode, lens_params
-from .engine.reader import Reading
-from .engine.recognizer import READABLE, get_recognizer
+from .engine.reader import Reader, Reading
+from .engine.recognizer import SURE, get_recognizer
 from .meter_setup import DATA_SETUPS, MeterSetup
 
 PANEL_URL = "automatic-meter-reader"
@@ -105,7 +105,7 @@ def _reading_payload(reading: Reading) -> dict[str, Any]:
         "digits": list(reading.digits),
         "confidences": reading.confidences,
         "min_confidence": reading.confidence,
-        "readable_threshold": READABLE,
+        "readable_threshold": SURE,
         "turning": reading.value is not None and reading.digits.endswith("x"),
         "text": reading.text,
         "value": reading.value,
@@ -117,6 +117,7 @@ def _open_state(setup: MeterSetup) -> dict[str, Any]:
     if initial and decode(initial.picture).shape[:2] != setup.picture(False).shape[:2]:
         initial = None
     wide_angle = initial.wide_angle if initial else False
+    corners = Reader(initial).find(setup.picture(wide_angle)) if initial else None
     return {
         "unit": setup.unit,
         "digits": setup.digits,
@@ -127,8 +128,8 @@ def _open_state(setup: MeterSetup) -> dict[str, Any]:
                 "wide_angle": initial.wide_angle,
                 "rot90": initial.rot90,
                 "fine_deg": initial.fine_deg,
-                "crop": list(initial.crop),
-                "corners": [list(pt) for pt in initial.corners],
+                "crop": list(initial.crop) if corners else [0, 0, 1, 1],
+                "corners": corners,
                 "digits": initial.digits,
                 "decimals": initial.decimals,
             }
@@ -182,8 +183,6 @@ def _run_sync(setup: MeterSetup, action: str, body: dict[str, Any]) -> dict[str,
             return {"found": True, "corners": [list(pt) for pt in found]}
         case "save":
             data = SAVE_SCHEMA(body)
-            if data["decimals"] >= data["digits"]:
-                raise ValueError("Too many decimals")
             reading = setup.confirm(
                 wide_angle=data["wide_angle"],
                 rot90=data["rot90"],

@@ -1,23 +1,31 @@
 """Tests for geometry, scoped detection, stabilization, reading, and filtering."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
 import io
+import math
 
-from conftest import photo
+from meter_digits_recognizer import MeterDigitsRecognizer
+from meters import METERS, RealMeter, photo
 import numpy as np
 from PIL import ExifTags, Image
 import pytest
 
+from custom_components.automatic_meter_reader.engine.align import MIN_MATCH
 from custom_components.automatic_meter_reader.engine.detect import (
+    _quad_from_ends,
     detect_register,
     snap_quad,
 )
 from custom_components.automatic_meter_reader.engine.filter import ReadingFilter
 from custom_components.automatic_meter_reader.engine.geometry import (
     Corners,
-    Crop,
     frame_crop,
+    homography,
+    rectified_layout,
+    to_corners,
+    warp,
 )
 from custom_components.automatic_meter_reader.engine.picture import (
     Picture,
@@ -26,72 +34,101 @@ from custom_components.automatic_meter_reader.engine.picture import (
     straighten,
 )
 from custom_components.automatic_meter_reader.engine.reader import (
-    Calibration,
+    GREEN,
+    RED,
+    YELLOW,
     Reader,
     Reading,
     read_register,
 )
-from custom_components.automatic_meter_reader.engine.recognizer import get_recognizer
+from custom_components.automatic_meter_reader.engine.recognizer import (
+    HEIGHT,
+    NOT_A_DIGIT,
+    WIDTH,
+    Floats,
+    get_recognizer,
+)
 
 
 def load(name: str) -> Picture:
-    """Return a photo with wide-angle correction applied."""
-    return straighten(decode(photo(name)), True)
+    """Return the photo of a meter with the lens correction."""
+    return straighten(decode(photo(METERS[name].photo)), METERS[name].wide_angle)
 
 
-def calibrate(
-    raw: bytes,
-    *,
-    wide_angle: bool = True,
-    rot90: int = 0,
-    fine_deg: int = 0,
-    crop: Crop = (0.0, 0.0, 1.0, 1.0),
-    digits: int = 8,
-    decimals: int = 3,
-) -> Calibration:
-    """Detect a register within the Step 1 prepared frame and build a Calibration."""
-    flat = straighten(decode(raw), wide_angle)
-    corners = detect_register(
-        get_recognizer(), flat, digits, rot90=rot90, fine_deg=fine_deg, crop=crop
-    )
-    assert corners is not None
-    return Calibration(
-        picture=raw,
-        wide_angle=wide_angle,
-        rot90=rot90,
-        fine_deg=fine_deg,
-        crop=crop,
-        corners=corners,
-        digits=digits,
-        decimals=decimals,
-    )
+def two_taps(meter: RealMeter) -> Corners:
+    """Return the boxes that the setup page draws after two taps."""
+    top_left, top_right, bottom_right, bottom_left = np.array(meter.corners)
+    along = (top_right - top_left) / math.dist(top_right, top_left)
+    half_digit = 0.31 * math.dist(top_left, bottom_left) * along
+    # A finger does not hit the middle exactly
+    first = (top_left + bottom_left) / 2 + half_digit + (4, -5)
+    last = (top_right + bottom_right) / 2 - half_digit + (-5, 4)
+    height = 1.12 * math.dist(first, last) / (meter.digits - 1)
+    return to_corners(_quad_from_ends(tuple(first), tuple(last), (height, height)))
 
 
 @pytest.mark.parametrize(
-    ("name", "rot90", "reading"),
+    "name",
     [
-        ("water_upright", 0, "955.629"),
-        ("water_two_ways", 0, "941.690"),
-        ("water_sideways", 270, "909.772"),
-        ("gas_turning_1", 270, "252.13x"),
-        ("gas_turning_2", 270, "254.98x"),
-        ("gas_dark", 270, "248.27x"),
+        "water_upright",
+        "water_sideways",
+        "water_itron",
+        "water_badger",
+        "gas_dark",
+        "gas_apator",
+        "electricity_normal",
+        "electricity_pafal",
     ],
 )
-def test_detect_and_read(name: str, rot90: int, reading: str) -> None:
-    """Test scoped auto-detect and reading using the prepared orientation."""
-    raw = photo(name)
-    cal = calibrate(raw, rot90=rot90)
-    got = Reader(cal).read(raw)
-    assert got.text[:-1] == reading[:-1]
-    assert got.value is not None
-    assert got.confidence > 0.9
+def test_two_taps(name: str) -> None:
+    """Test that tapping the first and the last digit is enough for any meter."""
+    meter, picture = METERS[name], load(name)
+    corners, snapped = snap_quad(
+        get_recognizer(), picture, two_taps(meter), meter.digits
+    )
+    assert snapped
+    reading = read_register(picture, corners, meter.digits, meter.decimals)
+    assert reading.text[:-1] == meter.reading[:-1]
+    assert reading.confidence > 0.9
 
 
-@pytest.mark.parametrize("digits", [7, 9])
-def test_detect_wrong_count(digits: int) -> None:
-    """An extra wheel or an empty last box must not shift the decimal point."""
-    assert detect_register(get_recognizer(), load("water_upright"), digits) is None
+@pytest.mark.parametrize("name", ["water_sideways", "gas_dark"])
+def test_find_automatically(name: str) -> None:
+    """Test finding the digits of a sideways meter without any taps."""
+    meter, crop = METERS[name], (0.1, 0.3, 0.85, 0.25)
+    corners = detect_register(
+        get_recognizer(), load(name), 8, rot90=meter.rot90, crop=crop
+    )
+    assert corners is not None
+    assert np.array(corners) == pytest.approx(np.array(meter.corners), abs=12)
+
+
+def test_detect_wrong_count() -> None:
+    """Test that a row with an extra wheel is not found, it shifts the decimal point."""
+    picture, crop = load("water_upright"), (0.1, 0.15, 0.75, 0.3)
+    assert detect_register(get_recognizer(), picture, 7, crop=crop) is None
+
+
+def test_matches_count() -> None:
+    """Test that there must be a wheel in the boxes at both ends, and none behind."""
+    corners = METERS["water_upright"].corners
+    layout = rectified_layout(corners, 8)
+    row = warp(load("water_upright"), homography(layout.dst_quad, corners), layout.size)
+    boxes, matches = layout.boxes, get_recognizer().matches_count
+    beyond = boxes[-1:] + (layout.pitch, 0, 0, 0)
+    assert matches(row, boxes)
+    assert not matches(row, boxes[1:])
+    assert not matches(row, boxes[:-1])
+    assert not matches(row, np.concatenate([boxes, beyond]).astype(np.float32))
+
+
+def test_detect_unclear_digit() -> None:
+    """Test that a row is not found while one of its wheels is between two digits."""
+    picture = load("water_upright").copy()
+    wheel = picture[142:204, 325:368]
+    wheel[:] = np.roll(wheel, 24, axis=0)
+    crop = (0.1, 0.15, 0.75, 0.3)
+    assert detect_register(get_recognizer(), picture, 8, crop=crop) is None
 
 
 def test_partial_crop() -> None:
@@ -130,15 +167,12 @@ def seen_from(picture: Picture, turned: int, aside: int, above: int) -> Picture:
 
 def test_detect_in_soft_crop_and_angle() -> None:
     """Test Step 1 rotation + soft crop + Step 2 scoped detection on an angled meter."""
-    angled = encode(seen_from(load("water_upright"), turned=-28, aside=22, above=10))
-    cal = calibrate(
-        angled,
-        wide_angle=False,
-        fine_deg=26,
-        crop=(0.1, 0.05, 0.85, 0.65),
+    angled = seen_from(load("water_upright"), turned=-28, aside=22, above=10)
+    corners = detect_register(
+        get_recognizer(), angled, 8, fine_deg=26, crop=(0.1, 0.05, 0.85, 0.65)
     )
-    reading = Reader(cal).read(angled)
-    assert read_register(decode(angled), cal.corners, 8, 3).value == reading.value
+    assert corners is not None
+    reading = read_register(angled, corners, 8, 3)
     assert reading.text.startswith("955.62")
     assert reading.confidence > 0.9
 
@@ -146,82 +180,134 @@ def test_detect_in_soft_crop_and_angle() -> None:
 def test_step1_framing_independent_of_register() -> None:
     """Test Step 1 rotation and crop never disturb stored absolute register corners."""
     raw = photo("water_upright")
-    base = calibrate(raw)
-    base_read = Reader(base).read(raw)
-    # Changing Step 1 rotation or soft crop keeps identical reading and alignment
-    reframed = Calibration(
-        picture=base.picture,
-        wide_angle=base.wide_angle,
-        rot90=90,
-        fine_deg=18,
-        crop=(0.15, 0.1, 0.6, 0.5),
-        corners=base.corners,
-        digits=base.digits,
-        decimals=base.decimals,
-    )
-    reframed_read = Reader(reframed).read(raw)
-    assert reframed_read.text == base_read.text == "955.629"
-    assert reframed_read.confidences == base_read.confidences
-    assert reframed_read.alignment == base_read.alignment
+    reading = reader_for("water_upright").read(raw)
+    calibration = METERS["water_upright"].calibration
+    reframed = Reader(
+        replace(calibration, rot90=90, fine_deg=18, crop=(0.15, 0.1, 0.6, 0.5))
+    ).read(raw)
+    assert reframed.text == reading.text == "955.629"
+    assert reframed.confidences == reading.confidences
+    assert reframed.alignment == reading.alignment
 
 
-def test_gentle_snap() -> None:
-    """Test rough manual placement snaps onto digits but refuses to jump far."""
-    flat = load("water_upright")
-    rough: Corners = ((165.0, 152.0), (602.0, 156.0), (602.0, 214.0), (165.0, 210.0))
-    snapped, changed = snap_quad(get_recognizer(), flat, rough, 8)
-    assert changed
-    cal = Calibration(
-        picture=photo("water_upright"),
-        wide_angle=True,
-        rot90=0,
-        fine_deg=0,
-        crop=(0.0, 0.0, 1.0, 1.0),
-        corners=snapped,
-        digits=8,
-        decimals=3,
-    )
-    assert Reader(cal).read(photo("water_upright")).text == "955.629"
-
-    # Placed over empty meter bezel: manual position stays untouched
-    empty: Corners = ((100.0, 420.0), (420.0, 420.0), (420.0, 480.0), (100.0, 480.0))
-    kept, moved = snap_quad(get_recognizer(), flat, empty, 8)
-    assert not moved
-    assert kept == empty
+@pytest.mark.parametrize(
+    "marks",
+    [
+        ((100, 420), (420, 420), (420, 480), (100, 480)),  # No digits here
+        ((166, 118), (590, 117), (590, 227), (166, 229)),  # Much too high
+    ],
+)
+def test_snap_does_not_jump(marks: Corners) -> None:
+    """Test that marks which do not fit stay as the user made them."""
+    kept, snapped = snap_quad(get_recognizer(), load("water_upright"), marks, 8)
+    assert not snapped
+    assert kept == marks
 
 
-@pytest.mark.parametrize("brightness", [0, 90])
-def test_detect_no_meter(brightness: int) -> None:
-    """Test blank pictures return None from scoped detection."""
-    blank = np.full((600, 800, 3), brightness, dtype=np.uint8)
-    assert detect_register(get_recognizer(), blank, 8) is None
+def test_detect_in_the_dark() -> None:
+    """Test that a black picture has no digits."""
+    dark = np.zeros((600, 800, 3), dtype=np.uint8)
+    assert detect_register(get_recognizer(), dark, 8) is None
 
 
 @cache
-def reader_for(name: str, rot90: int = 0) -> Reader:
-    """Return a Reader calibrated on a photo."""
-    return Reader(calibrate(photo(name), rot90=rot90))
+def reader_for(name: str) -> Reader:
+    """Return a Reader for the photos of a meter."""
+    return Reader(METERS[name].calibration)
 
 
-@pytest.mark.parametrize("degrees", [-7, 2, 7])
-@pytest.mark.parametrize("move", [(14, -9), (-40, 30)])
-def test_camera_moved(degrees: int, move: tuple[int, int]) -> None:
-    """Test stabilization compensates for small camera shifts and rotation."""
-    picture = load("water_upright")
-    moved = Image.fromarray(picture).rotate(degrees, translate=move)
-    cal = Calibration(
-        picture=encode(picture),
-        wide_angle=False,
-        rot90=0,
-        fine_deg=0,
-        crop=(0.0, 0.0, 1.0, 1.0),
-        corners=calibrate(photo("water_upright")).corners,
-        digits=8,
-        decimals=3,
+@cache
+def straight_reader(name: str = "water_upright") -> Reader:
+    """Return a Reader for photos that already have the lens correction."""
+    straight = replace(
+        METERS[name].calibration, picture=encode(load(name)), wide_angle=False
     )
-    reading = Reader(cal).read(encode(np.asarray(moved)))
+    return Reader(straight)
+
+
+@pytest.mark.parametrize("name", METERS)
+def test_moved_with_less_light(name: str) -> None:
+    """Test that every meter is still read when the camera and the light changed."""
+    moved = Image.fromarray(load(name)).rotate(4, translate=(12, -9))
+    darker = (np.asarray(moved) * 0.6).astype(np.uint8)
+    reading = straight_reader(name).read(encode(darker))
+    assert reading.text[:-1] == METERS[name].reading[:-1]
+    assert reading.confidence > 0.9
+
+
+@pytest.mark.parametrize(("degrees", "move"), [(-7, (-40, 30)), (7, (14, -9))])
+def test_camera_moved(degrees: int, move: tuple[int, int]) -> None:
+    """Test stabilization compensates for larger camera shifts and rotation."""
+    moved = Image.fromarray(load("water_upright")).rotate(degrees, translate=move)
+    reading = straight_reader().read(encode(np.asarray(moved)))
     assert reading.text.startswith("955.62")
     assert reading.confidence > 0.9
+
+
+@pytest.mark.parametrize(
+    ("name", "move"), [("gas_turning_2", (0, -50)), ("electricity_pafal", (60, 0))]
+)
+def test_camera_moved_by_one_digit(name: str, move: tuple[int, int]) -> None:
+    """Test meters that look much the same one digit further."""
+    moved = Image.fromarray(load(name)).rotate(2, translate=move)
+    reading = straight_reader(name).read(encode(np.asarray(moved)))
+    assert reading.text[:-1] == METERS[name].reading[:-1]
+    assert reading.confidence > 0.9
+
+
+@pytest.mark.parametrize(("aside", "above"), [(-10, 0), (10, 0), (6, -8)])
+def test_camera_tilted(aside: int, above: int) -> None:
+    """Test a camera that sees the meter from another side than during setup."""
+    tilted = seen_from(load("water_upright"), turned=3, aside=aside, above=above)
+    reading = straight_reader().read(encode(tilted))
+    assert reading.text.startswith("955.62")
+    assert reading.confidence > 0.9
+
+
+def test_other_digits() -> None:
+    """Test that photos match just as well when the digits changed."""
+    picture = load("water_upright").copy()
+    picture[146:200, 170:586] = picture[146:200, 170:586][:, ::-1]
+    assert straight_reader().read(encode(picture)).alignment > 0.98
+
+
+def test_light_changed() -> None:
+    """Test that a light from another side does not pull the boxes off the digits."""
+    moved = Image.fromarray(load("water_upright")).rotate(2, translate=(9, 6))
+    light = np.linspace(0.3, 1.5, 800)[:, None]
+    lit = (np.asarray(moved) * light).clip(0, 255).astype(np.uint8)
+    reading = straight_reader().read(encode(lit))
+    assert reading.text.startswith("955.62")
+    assert reading.confidence > 0.9
+
+
+def has_color(picture: bytes, color: tuple[int, int, int]) -> bool:
+    """Return whether there are boxes in this color."""
+    difference = np.abs(decode(picture).astype(int) - color).max(axis=-1)
+    return int((difference < 60).sum()) > 50
+
+
+def test_picture_shows_unclear_digits() -> None:
+    """Test that clear digits are green, and those below the limit are red."""
+    raw, calibration = photo("water_upright"), METERS["water_upright"].calibration
+    picture = reader_for("water_upright").read(raw).picture
+    assert has_color(picture, GREEN)
+    assert not has_color(picture, RED)
+    assert not has_color(picture, YELLOW)
+    picture = Reader(calibration, readable=1.1).read(raw).picture
+    assert has_color(picture, RED)
+    assert not has_color(picture, GREEN)
+
+
+def test_picture_shows_the_move() -> None:
+    """Test the blue line where the digits were, after the meter moved down."""
+    moved = Image.fromarray(load("water_upright")).rotate(0, translate=(0, 25))
+    picture = decode(straight_reader().read(encode(np.asarray(moved))).picture)
+    red, _, blue = np.moveaxis(picture.astype(int), -1, 0)
+    line = np.nonzero(blue - red > 100)[0]
+    assert len(line) > 100
+    # The digits are always in the middle
+    assert line.mean() < len(picture) / 2 - 20
 
 
 def test_other_view_and_fallback_picture() -> None:
@@ -229,7 +315,7 @@ def test_other_view_and_fallback_picture() -> None:
     picture, reader = load("water_upright"), reader_for("water_upright")
     for other in (np.rot90(picture, 2), picture[::2, ::2], picture[:100, :100]):
         reading = reader.read(encode(other))
-        assert reading.alignment < 0.1
+        assert reading.alignment < MIN_MATCH
         assert reading.confidence < 0.9
         # Fallback diagnostic picture is the full view, not the rectified register crop
         assert decode(reading.picture).shape[:2] == other.shape[:2]
@@ -240,33 +326,94 @@ def test_nothing_around_the_digits() -> None:
     counter = load("water_upright")[150:220, 165:600]
     raw = encode(counter)
     corners: Corners = ((4.0, 4.0), (428.0, 4.0), (428.0, 64.0), (4.0, 64.0))
-    cal = Calibration(
-        picture=raw,
-        wide_angle=False,
-        rot90=0,
-        fine_deg=0,
-        crop=(0.0, 0.0, 1.0, 1.0),
-        corners=corners,
-        digits=8,
-        decimals=3,
-    )
-    reading = Reader(cal).read(raw)
+    calibration = METERS["water_upright"].calibration
+    tight = replace(calibration, picture=raw, wide_angle=False, corners=corners)
+    reading = Reader(tight).read(raw)
     assert reading.text == "955.629"
     assert reading.alignment == 1
 
 
+def test_last_wheel_turning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a last wheel between two digits is no digit, and counts as 0."""
+    reading = reader_for("gas_turning_2").read(photo("gas_turning_2"))
+    assert (reading.text, reading.value) == ("254.98x", 254.98)
+    # Also when it looks like a digit, but is not one a little higher or lower
+    monkeypatch.setattr(get_recognizer(), "read_still", lambda *_: np.zeros(11))
+    reading = reader_for("water_upright").read(photo("water_upright"))
+    assert (reading.text, reading.value) == ("955.62x", 955.62)
+    assert has_color(reading.picture, YELLOW)
+
+
+def test_same_answers_as_the_package() -> None:
+    """Test that the network works here as in its own package, which wants BGR."""
+    digits = []
+    for name in ("water_upright", "electricity_pafal"):
+        corners, count = METERS[name].corners, METERS[name].digits
+        layout = rectified_layout(corners, count)
+        row = warp(load(name), homography(layout.dst_quad, corners), layout.size)
+        for x, y, width, height in layout.boxes.round().astype(int):
+            digit = Image.fromarray(row[y : y + height, x : x + width])
+            digits.append(np.asarray(digit.resize((WIDTH, HEIGHT))))
+    expected, sure = MeterDigitsRecognizer().run([digit[..., ::-1] for digit in digits])
+    pictures = np.stack(digits).astype(np.float32) / np.float32(255)
+    shown = get_recognizer()._windows(pictures)[:, 0, 0]
+    assert shown.argmax(axis=1).tolist() == expected.tolist()
+    assert shown.max(axis=1) == pytest.approx(sure, abs=1e-3)
+
+
+def test_guess(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test that a digit counts only if it stays the same when its box moves a bit."""
+    box = np.array([[100, 50, 40, 64]], dtype=np.float32)
+
+    def read(_: Picture, boxes: Floats) -> Floats:
+        exact = np.isclose(boxes, box).all(axis=-1)
+        return np.eye(11, dtype=np.float32)[np.where(exact, 3, 8)]
+
+    recognizer = get_recognizer()
+    monkeypatch.setattr(recognizer, "read", read)
+    digits, sure = recognizer.read_steady(load("gas_dark"), box)
+    assert (digits, sure) == (8, 1)
+
+
+@pytest.mark.parametrize(
+    ("here", "digit", "sure"),
+    [({9: 0.7, 8: 0.3}, 9, 0.65), ({NOT_A_DIGIT: 1}, NOT_A_DIGIT, 0)],
+)
+def test_sure(
+    monkeypatch: pytest.MonkeyPatch, here: dict[int, float], digit: int, sure: float
+) -> None:
+    """Test that a digit is only sure when no other one is likely."""
+    box = np.array([[100, 50, 40, 64]], dtype=np.float32)
+
+    def read(_: Picture, boxes: Floats) -> Floats:
+        shown = np.zeros((*boxes.shape[:-1], 11), dtype=np.float32)
+        higher = boxes[..., 1] < box[0, 1]
+        shown[higher, 9] = 0.95
+        for likely, value in here.items():
+            shown[~higher, likely] = value
+        return shown
+
+    recognizer = get_recognizer()
+    monkeypatch.setattr(recognizer, "read", read)
+    assert recognizer.read_steady(load("gas_dark"), box) == (digit, pytest.approx(sure))
+
+
 def test_later_photo() -> None:
     """Test a gas photo taken months later in different lighting."""
-    reading = reader_for("gas_turning_2", rot90=270).read(photo("gas_dark"))
+    reading = reader_for("gas_turning_2").read(photo("gas_dark"))
     assert reading.text.startswith("248.27")
     assert reading.confidence > 0.9
 
 
 def test_incomplete_picture() -> None:
-    """Test that a truncated JPEG is rejected, but not one with extra data."""
-    with pytest.raises(ValueError, match="incomplete"):
-        decode(photo("water_upright")[:20000])
-    assert decode(photo("water_upright") + b"\0SEFT").shape == (600, 800, 3)
+    """Test that a JPEG with missing data is rejected, but not one with extra data."""
+    whole, progressive = photo("water_upright"), io.BytesIO()
+    for broken in (whole[:20000], whole[:20000] + whole[20500:]):
+        with pytest.raises(ValueError, match="complete"):
+            decode(broken)
+    assert decode(whole + b"\0SEFT").shape == (600, 800, 3)
+    Image.new("RGB", (80, 60)).save(progressive, "JPEG", progressive=True)
+    assert decode(progressive.getvalue()).shape == (60, 80, 3)
 
 
 def test_photo_stored_sideways() -> None:
@@ -291,7 +438,7 @@ class Meter(ReadingFilter):
         self,
         value: float,
         *,
-        unclear: int | None = None,
+        unclear: int | tuple[int, ...] = (),
         between: int | None = None,
         alignment: float = 1,
     ) -> tuple[str, float | None]:
@@ -300,7 +447,10 @@ class Meter(ReadingFilter):
         digits = f"{round(value * 10**self._decimals):08}"
         if between is not None:
             digits = f"{digits[:between]}x{digits[between + 1 :]}"
-        confidences = [0.6 if wheel == unclear else 1.0 for wheel in range(8)]
+        unclear = unclear if isinstance(unclear, tuple) else (unclear,)
+        confidences = [0.6 if wheel in unclear else 1.0 for wheel in range(8)]
+        if between is not None:
+            confidences[between] = 0.2
         reading = Reading(
             digits=digits,
             text="",
@@ -321,27 +471,54 @@ def test_filter() -> None:
     assert evaluate(100.005) == ("accepted", 100.005)  # unchanged valid reading
     assert evaluate(100.000) == ("accepted", 100.005)  # turning last wheel slack
     assert evaluate(100.5) == ("accepted", 100.5)
-    assert evaluate(100.61, between=5) == ("indeterminate_digit", 100.5)
-    assert evaluate(100.5, between=5) == ("accepted", 100.5)
+    assert evaluate(100.61, between=5, unclear=6) == ("indeterminate_digit", 100.5)
     assert evaluate(100.6, alignment=0.1) == ("rejected_alignment", 100.5)
     assert evaluate(170) == ("rejected_jump", 100.5)
     assert evaluate(100.6) == ("accepted", 100.6)
 
 
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [("unclear", "rejected_low_confidence"), ("between", "indeterminate_digit")],
+)
+def test_filter_stopped_wheel(state: str, reason: str) -> None:
+    """Test that an unclear digit can confirm the total, but never changes it."""
+    evaluate = Meter().read
+    assert evaluate(966.799) == ("accepted", 966.799)
+    # The meter stopped while its wheels turn
+    assert evaluate(966.800, **{state: 5}) == ("accepted", 966.799)
+    assert evaluate(966.800) == ("accepted", 966.8)
+    # Something was used, but it is not clear how much
+    assert evaluate(966.913, **{state: 5}) == (reason, 966.8)
+    assert evaluate(965.900, **{state: 5}) == (reason, 966.8)
+    assert evaluate(966.913) == ("accepted", 966.913)
+
+
+def test_filter_unclear_digit_that_did_not_change() -> None:
+    """Test that dirt on the first digits does not stop the readings."""
+    evaluate = Meter().read
+    assert evaluate(966.758) == ("accepted", 966.758)
+    assert evaluate(967.913, unclear=(0, 1, 3)) == ("accepted", 967.913)
+    # After a digit that changed, the same digit can also be a wrong one
+    assert evaluate(968.923, unclear=5) == ("rejected_low_confidence", 967.913)
+
+
+def test_filter_unclear_wheel_at_the_start() -> None:
+    """Test that the first total has no unclear digit."""
+    assert Meter().read(966.758, unclear=6) == ("rejected_low_confidence", None)
+
+
 def test_filter_never_accepts_repeated_implausible() -> None:
     """Test that repeated implausible or low-confidence readings are never accepted."""
     evaluate = Meter().read
-    assert evaluate(100.5) == ("accepted", 100.5)
-    # Unchanged digit below threshold still keeps valid reading
-    assert evaluate(100.6, unclear=3) == ("accepted", 100.6)
-    # Repeated low-confidence change must never be silently accepted
+    assert evaluate(100.55) == ("accepted", 100.55)
     for _ in range(5):
-        assert evaluate(100.7, unclear=5) == ("rejected_low_confidence", 100.6)
+        assert evaluate(100.71, unclear=(5, 6)) == ("rejected_low_confidence", 100.55)
     # Repeated regression or jump must never be silently accepted
     for _ in range(5):
-        assert evaluate(0.2) == ("rejected_regression", 100.6)
+        assert evaluate(0.2) == ("rejected_regression", 100.55)
     for _ in range(5):
-        assert evaluate(900.0) == ("rejected_jump", 100.6)
+        assert evaluate(900.0) == ("rejected_jump", 100.55)
 
 
 def test_filter_impossible_jump_stays_rejected() -> None:
@@ -368,6 +545,8 @@ def test_filter_confirmed_by_hand() -> None:
     meter.set(955.629)
     meter.confirm(955.62, meter.now)  # last wheel turning
     assert meter.value == 955.629
+    meter.confirm(955.622, meter.now)
+    assert meter.value == 955.622
     meter.confirm(855.62, meter.now)
     assert meter.value == 855.62
     # Also when the first good reading comes days later

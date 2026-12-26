@@ -17,10 +17,8 @@ type Floats = npt.NDArray[np.float32]
 WIDTH, HEIGHT = 20, 32  # of the pictures the network was trained with
 STEP = 8  # pixels between two windows of a scan
 NOT_A_DIGIT = 10
-# A wrong total is worse than none, so the search must be this certain
+# A wrong total is worse than none, so a digit must be this certain
 SURE = 0.9
-# Enough for a digit of a known meter, because its total must fit too
-READABLE = 0.85
 # Enough for read_still, a wheel that turns is far below it
 STILL = 0.7
 
@@ -137,8 +135,10 @@ class Recognizer:
             results[part] = self._windows(x)[:, 0, 0]
         return results.reshape(*boxes.shape[:-1], -1)
 
-    def read_steady(self, picture: Picture, boxes: Floats) -> Floats:
-        """Return the probabilities for boxes, as most small moves agree on them.
+    def read_steady(
+        self, picture: Picture, boxes: Floats
+    ) -> tuple[npt.NDArray[np.intp], Floats]:
+        """Return the digit in every box, and how sure it is.
 
         A digit that changes when its box moves a little was only a guess.
         """
@@ -148,14 +148,14 @@ class Recognizer:
         )
         moved = boxes[:, None, None] + moves * np.tile(boxes[:, None, None, 2:], 2)
         shown = self.read(picture, moved)
-        higher, here, lower = (
-            np.median(shown[:, top : top + 3], axis=(1, 2)) for top in range(3)
-        )
+        heights = [np.median(shown[:, top : top + 3], axis=(1, 2)) for top in range(3)]
+        digits = heights[1].argmax(axis=1)
         # The wheels have some play, so a digit can be clearer a little higher or lower.
-        # But it must be the same one, a 2 without its lower end looks like a 7.
-        best = np.arange(len(boxes)), here.argmax(axis=-1)
-        here[best] = np.maximum(here, np.maximum(higher, lower))[best]
-        return here
+        # But no other digit may be likely, a 2 without its lower end looks like a 7.
+        likely = np.max(heights, axis=0)[:, :NOT_A_DIGIT]
+        second, best = np.sort(likely, axis=1)[:, -2:].T
+        sure = np.where(likely.argmax(axis=1) == digits, best - second, 0)
+        return digits, sure
 
     def read_still(self, picture: Picture, boxes: Floats) -> Floats:
         """Return the probabilities for wheels that can be turning.

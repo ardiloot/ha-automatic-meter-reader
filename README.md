@@ -5,16 +5,21 @@ Point a camera at your water, gas, or electricity meter, and Home Assistant read
 - **Easy to set up:** tap the first and the last digit on a photo, and save.
 - **Private:** your own Home Assistant reads the photos. Nothing is sent to the internet.
 - **Careful:** a reading that is unclear or impossible is ignored.
+- **Forgiving:** when the camera moves a little, it finds the digits again.
 
-<img src="docs/setup.png" width="600" alt="The two setup steps on a phone. Photo: the meter is turned straight and cropped. Digits: each digit has its own box, and the number is shown below.">
+<img src="docs/setup.png" width="700" alt="The two setup steps on a phone. Photo: the meter is turned straight, with a box around its digits. Digits: each digit has its own box, and the number is shown below.">
 
 ## What you need
 
 - Home Assistant 2026.12 or newer.
 - A meter with **digits on wheels**. Dials and digital displays are not supported.
-- A **camera** in Home Assistant that shows the digits sharp and well lit. The meter can be a small part of the photo, sideways, or seen at an angle of up to about 30 degrees. The row of digits should be at least 200 pixels wide.
+- A **camera** in Home Assistant that shows the digits sharp, well lit, and not mirrored. The meter can be a small part of the photo, sideways, or seen at an angle of up to about 30 degrees. The row of digits should be at least 200 pixels wide.
 
-No camera yet? An ESP32-CAM (AI-Thinker) has its own flash, so it also works in the dark. Install [meter-camera.yaml](esphome/meter-camera.yaml) on it with [ESPHome](https://esphome.io), and add it to Home Assistant. Turn the lens slightly counterclockwise to focus on something close, and lower **Flash brightness** if there is glare.
+No camera yet? An ESP32-CAM (AI-Thinker) also works in the dark, because it turns on its flash for every photo. Install [meter-camera.yaml](esphome/meter-camera.yaml) on it with [ESPHome](https://esphome.io), and add it to Home Assistant. Turn the lens slightly counterclockwise to focus on something close, and lower **Flash brightness** if there is glare.
+
+If you have a 3D printer, you can print one of these [holders](holders/README.md). They keep the camera so close to the meter that it needs a **120° lens**, because the usual one is too narrow.
+
+<a href="holders/README.md"><img src="holders/ring.png" width="32%" alt="A ring around a water meter holds a camera with a 120° lens above the digits."></a> <a href="holders/README.md"><img src="holders/ring-mirror.png" width="32%" alt="A ring on a water meter holds a camera with a 120° lens beside the digits, and a mirror above them."></a> <a href="holders/README.md"><img src="holders/frame-mirror.png" width="32%" alt="A frame on a gas meter holds a camera with a 120° lens on one side, and a mirror on the other."></a>
 
 ## Install
 
@@ -32,8 +37,8 @@ Upgrading from v1? Remove the old `automatic_meter_reader` entry from `configura
 1. Select the button. Or go to **Settings** > **Devices & services** > **Add integration** > **Automatic Meter Reader**.
 2. Choose the meter, the camera, the unit, and how often to read it.
 3. A photo from your camera opens in a new tab. If it does not, select **Open website**. The page is part of your own Home Assistant.
-4. **Photo:** turn the photo or draw a box around the meter if the digits are hard to see, then tap **Next**. Only choose a lens correction for a wide-angle lens.
-5. **Digits:** tap the first digit, then the last digit, or tap **Find automatically**. If the number is the same as on your meter, tap **Save**.
+4. **Photo:** turn the photo or draw a box around the digits if they are hard to see, then tap **Next**. Only choose a lens correction for a wide-angle lens.
+5. **Digits:** tap the first digit, then the last digit. You can also try **Find automatically**. It works best with a box around the digits, but on many meters it finds nothing. If the number is the same as on your meter, tap **Save**.
 
 Your meter is now a device with:
 
@@ -80,46 +85,98 @@ Select the **gear icon** of a meter to change these options:
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Read every** | 10 minutes | With 0, the meter is only read when you or an automation press **Read now**. |
-| **Minimum confidence** | 85 % | Digits that are less clear are ignored. |
-| **Maximum use per hour** | 5 m³ of water, 10 m³ of gas, or 50 kWh | Larger jumps are ignored. |
+| **Minimum confidence** | 90 % | A reading is ignored if a digit that changed is less clear than this. |
+| **Maximum use per hour** | 5 m³ of water, 10 m³ of gas, or 50 kWh | A reading is ignored if it means that you used more than this. |
+| **Save photos** | Off | Keeps every photo in your media folder, under `automatic_meter_reader`. The photos of a day become one zip file. An ESP32-CAM needs about 2 GB per year, and nothing is deleted automatically. |
 
-Select **Reconfigure** in the `⋮` menu to take a new photo and repeat the setup. Do this when the camera moved or the meter was replaced.
+Select **Reconfigure** in the `⋮` menu to take a new photo and repeat the setup. Do this when the meter was replaced or the camera moved a lot. Small movements are corrected automatically.
+
+## How it works
+
+<img src="docs/how-it-works.png" width="700" alt="Setup photo: a blue line is around the digits that you marked. Step 1, find the digits: the camera moved, and a green box follows every digit. Step 2, read the digits: the row is straight again, and the digit that was read is above every box. Step 3, check the number: 955.629 m³ has clear digits, is not lower than the last total, and is not more than you could have used.">
+
+The setup keeps one photo, and where the digits are in it. After that, Home Assistant takes a new photo every 10 minutes, or as often as you chose. If you chose a lens correction, it comes first. Then every photo goes through three steps:
+
+1. **Find the digits.** The new photo is compared with the setup photo to see how the camera moved, and the boxes move along. Only the area around the digits is compared, because the digits themselves change. Contrast counts instead of brightness, so other light makes little difference. The camera can move by about one digit, turn by 10 degrees, or be 10% closer or farther away.
+2. **Read the digits.** The row is cut out and straightened, and a small neural network reads one digit at a time. It looks several times, with the box moved a little. If the digit then changes, it was only a guess, and counts as unclear. The last wheel is often between two digits: it is then shown as `x`, and counts as 0.
+3. **Check the number.** The total only changes if all of this is true:
+   - The digits that changed are clear. You set the limit with **Minimum confidence**.
+   - The number is not lower than the last total.
+   - The number is not more than you could have used since then. You set the limit with **Maximum use per hour**.
+
+A wheel can also stop between two digits. That is fine as long as the total can still be the same.
+
+If a step fails, the reading is ignored, and the total stays as it is until the next good one. This is strict on purpose: a missed reading does no harm, because the next good one catches up, but a wrong one would stay in your statistics. So an impossible number is not accepted, no matter how often it comes back. Instead, a repair in **Settings** asks for your help after a day without a good reading.
+
+**During setup**, the same neural network moves the boxes exactly onto the digits after your two taps. **Find automatically** searches the photo for the row instead. It only shows a row in which every digit is clear, so it often finds nothing on a meter that the network does not know. The first total is the number that you confirm with **Save**.
+
+**Everything stays in Home Assistant.** You need no extra app and no graphics card. One reading takes about a quarter of a second on a laptop. The setup photo is saved with the settings of the meter, so it is part of your backups. Other photos are not saved, unless you turn on **Save photos**.
 
 ## When it does not work
 
-**The total stays the same.** An unclear or impossible reading never changes the total. If you use automatic readings, a notice appears in **Settings** after 24 hours without a good one.
+**A repair appears in Settings.** With automatic readings, this happens after 24 hours without a good one, or later if the meter is read only once or twice a day. Open it to see what is wrong, and to fix it.
 
-First look at **Picture** on the device page. If the boxes are not on the digits, or you see the whole photo, the camera moved: select **Reconfigure**.
+**The total is unavailable.** The camera did not send a photo. Check that it is on, and connected to your network. The total comes back with the next photo.
 
-The `filter_status` attribute of **Total** gives the exact reason:
+**The total stays the same.** Either nothing was used, or the last readings were ignored. Look at **Picture** on the device page:
 
-| `filter_status` | Reason | What to do |
+- **All good:** green digits are clear. The last one is often yellow, because its wheel is turning.<br>
+  <img src="docs/picture-good.jpg" width="340" alt="Green boxes around seven digits, and a yellow box around the last wheel, which is between two digits">
+- **A digit is unclear:** if it changed, the total waits until it is clear again. Often a wheel just stopped between two digits. If it stays red, clean the glass or improve the light.<br>
+  <img src="docs/picture-unclear.jpg" width="340" alt="A red box around a wheel that stopped between two digits, and green boxes around the others">
+- **The camera moved:** the boxes followed. The blue line shows where the digits were during setup.<br>
+  <img src="docs/picture-moved.jpg" width="340" alt="Green boxes on the digits, and a blue line that is a little turned and shifted">
+- **The digits were not found:** the camera moved too far, or the photo is dark or blurred. Move the camera back until the blue line is around the digits, or select **Reconfigure**.<br>
+  <img src="docs/picture-lost.jpg" width="340" alt="The photo without boxes, and a blue line far above the digits">
+
+For the exact reason, open **Total** and select **Details** in the `⋮` menu. **Last valid reading** shows when the last good reading was, and **Filter status** what happened to the last photo:
+
+| Filter status | Reason | What to do |
 | --- | --- | --- |
+| `accepted` | The reading was good. | Nothing, the total is right. |
 | `rejected_low_confidence` | A digit is unclear. | Clean the glass, improve the light, or lower **Minimum confidence**. |
-| `indeterminate_digit` | A wheel is between two digits. | Wait until the wheel moves on. |
+| `indeterminate_digit` | A wheel is between two digits. | Wait until it moves on. |
+| `rejected_photo` | The photo is damaged, or the same as before. | If this continues, restart the camera. |
 | `rejected_alignment` | The meter is not where it was during setup. | Point the camera back, or select **Reconfigure**. |
 | `rejected_jump` | The number is higher than **Maximum use per hour** allows. | If the number in **Picture** is right, select **Reconfigure**. If it happens again, raise the limit. |
 | `rejected_regression` | The number is lower than the last total. | If the number in **Picture** is right, for example with a new meter, select **Reconfigure**. |
 
-Still stuck? [Open an issue](https://github.com/ardiloot/ha-automatic-meter-reader/issues), and add the meter's diagnostics. They do not contain your photos.
+Still stuck? [Open an issue](https://github.com/ardiloot/ha-automatic-meter-reader/issues), and add the file that you get with **Download diagnostics** in the `⋮` menu of the meter. It does not contain your photos.
 
 ## Good to know
 
+- Not every meter can be read. You see it right away during setup.
 - There is no live flow rate, only a new total at every reading.
-- While the last wheel turns, it counts as 0. With three decimals, the total can then be up to 9 liters too low.
+- While a wheel turns, the total can be slightly too low. The next clear reading catches up.
 - Meters that run backwards, for example because of solar panels, are not supported.
+- If the total drops by more than 10%, Home Assistant takes it for a new meter that starts at 0, and counts the whole new number as use. If you only corrected the number, for example its decimals, fix this in **Settings** > **Tools** > **Statistics** with **Adjust sum**.
 - The wide-angle correction fits the 120° lens of an ESP32-CAM. With another lens, the row of digits can stay slightly bent.
 
 ## Remove
 
-Delete the meter in **Settings** > **Devices & services** > **Automatic Meter Reader**, then uninstall the integration.
+Delete the meter in **Settings** > **Devices & services** > **Automatic Meter Reader**, then uninstall the integration. Saved photos stay in the media folder.
 
 ## Development
+
+The code in `custom_components/automatic_meter_reader` follows [the three steps](#how-it-works). Everything in `engine` works on plain photos, without Home Assistant.
+
+| File | What it does |
+| --- | --- |
+| `coordinator.py` | Takes a photo on schedule, and has it read |
+| `engine/align.py` | Step 1: finds out how the camera moved |
+| `engine/recognizer.py` | Step 2: runs the neural network, with NumPy only |
+| `engine/reader.py` | Does steps 1 and 2 for a photo, and draws **Picture** |
+| `engine/filter.py` | Step 3: decides whether the number can be right |
+| `engine/detect.py` | Setup: searches for the digits, and moves the boxes onto them |
+| `sensor.py`, `repairs.py` | **Total**, and the repair when nothing can be read |
+| `config_flow.py`, `panel.py`, `frontend/panel.js` | The setup dialog, and the page where you mark the digits |
+
+The neural network comes from [meter-digits-recognizer](https://github.com/ardiloot/meter-digits-recognizer), where it is trained on photos of real meters.
+
+The tests read photos of eight different meters, listed in `tests/meters.py`.
 
 ```shell
 uv run pytest -n auto
 node --test tests/test_panel.mjs
 uv run pre-commit run --all-files
 ```
-
-The digits are read by a small neural network from [meter-digits-recognizer](https://github.com/ardiloot/meter-digits-recognizer).

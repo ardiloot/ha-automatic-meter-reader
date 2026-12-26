@@ -33,38 +33,47 @@ class ReadingFilter:
 
     def confirm(self, value: float, time: datetime) -> None:
         """Take over a total explicitly confirmed during calibration."""
-        last = self.value
+        steps = 10**self._decimals
         # While the last wheel turns it counts as 0; do not step backwards for that
-        self.set(last if last and 0 < last - value < self._slack else value, time)
+        if self.value and round(value * steps) == round(self.value * steps) // 10 * 10:
+            value = self.value
+        self.set(value, time)
 
-    def _changed(self, reading: Reading) -> list[tuple[str, float]]:
-        """Return the non-last digits that differ from the last total."""
-        digits = reading.digits
-        last = "" if self.value is None else str(round(self.value * 10**self._decimals))
-        return [
-            (digit, confidence)
-            for digit, before, confidence in zip(
-                digits[:-1],
-                last.zfill(len(digits)) if last else "?" * len(digits),
-                reading.confidences,
-                strict=False,
-            )
-            if digit != before
-        ]
+    def _known(self, reading: Reading) -> str:
+        """Return the digits, with an x for those that changed and are not clear."""
+        old = "?" * len(reading.digits)
+        if self.value is not None:
+            old = str(round(self.value * 10**self._decimals)).zfill(len(old))
+        known, same = "", True
+        for digit, sure, before in zip(
+            reading.digits, reading.confidences, old, strict=False
+        ):
+            same = same and digit == before
+            known += digit if same or sure >= self._min_confidence else "x"
+        return known
 
     def evaluate(self, reading: Reading, time: datetime) -> str:
         """Evaluate a reading and return 'accepted' or a rejection reason."""
         if reading.alignment < MIN_MATCH:
             return "rejected_alignment"
-        value, changed = reading.value, self._changed(reading)
-        if value is None:
-            if self.value is None or [digit for digit, _ in changed] != ["x"]:
-                return "indeterminate_digit"
-            # One wheel parked between digits when no utility is used
-            self.set(self.value, time)
-            return "accepted"
-        if not all(confidence >= self._min_confidence for _, confidence in changed):
-            return "rejected_low_confidence"
+        known, total, steps = self._known(reading), self.value, 10**self._decimals
+        wheels, last_wheel = known[:-1], known[-1].replace("x", "0")
+        if "x" in wheels:
+            # The meter can stop while a wheel turns. Then the total must still fit.
+            if (
+                total is not None
+                and wheels.count("x") == 1
+                and any(
+                    abs(int(wheels.replace("x", digit) + last_wheel) / steps - total)
+                    <= self._slack
+                    for digit in "0123456789"
+                )
+            ):
+                self.set(total, time)
+                return "accepted"
+            between = "x" in reading.digits[:-1]
+            return "indeterminate_digit" if between else "rejected_low_confidence"
+        value = int(wheels + last_wheel) / steps
         if self.value is not None:
             if value <= self.value - self._slack:
                 return "rejected_regression"

@@ -12,7 +12,7 @@ from .const import CAPTURE_TIMEOUT, DOMAIN
 from .engine.geometry import Corners, Crop
 from .engine.picture import Picture, decode, encode, straighten
 from .engine.reader import Calibration, Reading, read_register
-from .engine.recognizer import READABLE
+from .engine.recognizer import SURE
 
 
 @dataclass(slots=True, kw_only=True)
@@ -30,7 +30,7 @@ class MeterSetup:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _preview: tuple[bool, Corners, int, int] | None = None
     photo: bytes = b""
-    _raw: Picture | None = field(default=None, repr=False)
+    _raw: Picture = field(init=False, repr=False)
     _wide: Picture | None = field(default=None, repr=False)
     _wide_jpg: bytes = field(default=b"", repr=False)
 
@@ -50,8 +50,6 @@ class MeterSetup:
 
     def picture(self, wide_angle: bool) -> Picture:
         """Return the current snapshot as RGB, optionally lens-corrected."""
-        if self._raw is None:
-            self._raw = decode(self.photo)
         if not wide_angle:
             return self._raw
         if self._wide is None:
@@ -72,7 +70,7 @@ class MeterSetup:
         """Keep only a clear preview of the current photo for confirmation."""
         self._preview = None
         reading = read_register(self.picture(wide_angle), corners, digits, decimals)
-        if reading.value is not None and reading.confidence >= READABLE:
+        if reading.value is not None and reading.confidence >= SURE:
             self._preview = wide_angle, corners, digits, decimals
             self.reading = reading
         return reading
