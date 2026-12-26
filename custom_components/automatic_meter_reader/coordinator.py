@@ -1,5 +1,6 @@
 """Coordinator that takes a picture of a meter and reads it."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import override
@@ -38,6 +39,8 @@ class AutomaticMeterReaderCoordinator(DataUpdateCoordinator[Reading]):
     config_entry: AutomaticMeterReaderConfigEntry
     taken_at: datetime | None = None
     new_photo = True
+    # The total tells the leak sensor about every good reading
+    on_total: Callable[[float, datetime], None] | None = None
     _last_photo: bytes | None = None
 
     def __init__(
@@ -86,17 +89,20 @@ class AutomaticMeterReaderCoordinator(DataUpdateCoordinator[Reading]):
         # Some cameras repeat their last photo while they are offline
         self.new_photo = image.content != self._last_photo
         self._last_photo = image.content
+        if not self.new_photo and self.taken_at:
+            taken_at = self.taken_at
+        local_time = dt_util.as_local(taken_at)
         if self._photos and self.new_photo:
             try:
                 await self.hass.async_add_executor_job(
-                    save_photo, self._photos, image.content, dt_util.as_local(taken_at)
+                    save_photo, self._photos, image.content, local_time
                 )
             except OSError as err:
                 # The meter can still be read, for example with a full disk
                 LOGGER.warning("%s: photo not saved: %s", self.name, err)
         try:
             reading = await self.hass.async_add_executor_job(
-                self._reader.read, image.content
+                self._reader.read, image.content, f"{local_time:%Y-%m-%d %H:%M:%S}"
             )
         except (OSError, ValueError) as err:
             if self.last_update_success and self.data_or_none:

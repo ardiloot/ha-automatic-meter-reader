@@ -10,4 +10,4 @@ These are from Wikimedia Commons, cropped and made smaller:
 | `water_badger` | [Water Meter USA](https://commons.wikimedia.org/?curid=2826984) | Stilfehler | Public domain |
 | `water_itron` | [Santa Maria Bulacan Roads](https://commons.wikimedia.org/?curid=59900727) | Judgefloro | CC0 |
 
-The others show the meters of the author, and have the [license of this repository](../../LICENSE).
+The others show the meters of the author, and have the [license of this repository](../../LICENSE). `wheel_dripping` and `wheel_still` show only a last wheel, with one picture every 10 minutes.

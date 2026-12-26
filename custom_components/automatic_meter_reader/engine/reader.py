@@ -74,6 +74,7 @@ class Reading:
     confidence: float
     alignment: float
     picture: bytes
+    wheel: Picture  # The last one, small and gray
 
 
 def _recognize(
@@ -84,6 +85,7 @@ def _recognize(
     alignment: float,
     before: Corners | None = None,
     fallback: Picture | None = None,
+    stamp: str = "",
 ) -> Reading:
     """Run digit recognition on a rectified register and build the diagnostic image."""
     rec = get_recognizer()
@@ -109,8 +111,17 @@ def _recognize(
         confidences=confidences,
         confidence=min(confidences[:-1]) if len(confidences) > 1 else confidences[0],
         alignment=round(alignment, 3),
-        picture=encode(diagnostic),
+        picture=encode(_stamp(diagnostic, stamp)),
+        wheel=_last_wheel(rectified, boxes),
     )
+
+
+def _last_wheel(rectified: Picture, boxes: Floats) -> Picture:
+    """Return the last wheel, with a part of the digits above and below."""
+    x, y, width, height = boxes[-1].tolist()
+    around = x, y - height / 4, x + width, y + height * 5 / 4
+    image = Image.fromarray(rectified).convert("L")
+    return np.asarray(image.resize((16, 60), Image.Resampling.BOX, around))
 
 
 def read_register(
@@ -146,7 +157,7 @@ class Reader:
             return None
         return to_corners(transform_points(matrix, self._layout.dst_quad))
 
-    def read(self, data: bytes) -> Reading:
+    def read(self, data: bytes, stamp: str = "") -> Reading:
         """Capture-to-reading pipeline: lens correct, stabilize, single-warp, read."""
         cal = self._calibration
         flat = straighten(decode(data), cal.wide_angle)
@@ -164,7 +175,24 @@ class Reader:
             alignment,
             before=to_corners(transform_points(np.linalg.inv(matrix), cal.corners)),
             fallback=fallback,
+            stamp=stamp,
         )
+
+
+def _stamp(picture: Picture, text: str) -> Picture:
+    """Write when the photo was taken in the lower left corner."""
+    image = Image.fromarray(np.ascontiguousarray(picture))
+    size = image.width / 32
+    ImageDraw.Draw(image).text(
+        (size / 2, image.height - size / 2),
+        text,
+        fill="white",
+        font=ImageFont.load_default(size),
+        anchor="lb",
+        stroke_width=size / 16,
+        stroke_fill="black",
+    )
+    return np.asarray(image)
 
 
 def _outline_fallback(flat: Picture, corners: Corners, rot90: int) -> Picture:

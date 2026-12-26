@@ -32,7 +32,7 @@
         },
         "data_description": {
           "unit_of_measurement": "Printed next to the numbers on your meter.",
-          "update_interval": "Minutes between automatic readings. Set to 0 to turn off automatic readings (use Read now or an automation instead)."
+          "update_interval": "Minutes between automatic readings. Set to 0 to turn off automatic readings (use Read now or an automation instead). Water leaks are only found with 30 or less."
         }
       },
       "calibrate": {
@@ -58,7 +58,7 @@
           "save_photos": "Save photos"
         },
         "data_description": {
-          "update_interval": "Minutes between automatic readings. Set to 0 to turn off automatic readings.",
+          "update_interval": "Minutes between automatic readings. Set to 0 to turn off automatic readings. Water leaks are only found with 30 or less.",
           "min_confidence": "Ignore unclear digits below this.",
           "max_increase_per_hour": "Ignore jumps larger than this.",
           "save_photos": "Keep every photo in the media folder, as one zip file per day. An ESP32-CAM needs about 2 GB per year."
@@ -76,6 +76,15 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "leak": {
+        "name": "Leak",
+        "state": {
+          "off": "No leak",
+          "on": "Possible leak"
+        }
+      }
+    },
     "button": {
       "read_now": {
         "name": "Read now"

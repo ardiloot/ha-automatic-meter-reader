@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from .coordinator import AutomaticMeterReaderConfigEntry
 
 # A meter often has a serial number or an address next to the counter
-TO_REDACT = {"picture"}
+TO_REDACT = {"picture", "wheel"}
 
 
 async def async_get_config_entry_diagnostics(

@@ -18,7 +18,12 @@ from .engine.recognizer import SURE
 
 DOMAIN: Final = "automatic_meter_reader"
 LOGGER = logging.getLogger(__package__)
-PLATFORMS: Final = [Platform.BUTTON, Platform.IMAGE, Platform.SENSOR]
+PLATFORMS: Final = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.IMAGE,
+    Platform.SENSOR,
+]
 
 # Meters turn slowly and every reading fires a flash, so there is no need to hurry.
 DEFAULT_UPDATE_INTERVAL: Final = 10  # minutes; 0 turns off automatic readings

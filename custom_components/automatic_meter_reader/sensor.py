@@ -122,20 +122,11 @@ class MeterTotalSensor(MeterEntity, RestoreSensor):
             and isinstance(last.native_value, (int, float))
             and last.native_unit_of_measurement == self.native_unit_of_measurement
         ):
-            timestamp = data.get("last_valid_reading")
-            if isinstance(timestamp, str) and (
-                parsed := dt_util.parse_datetime(timestamp)
-            ):
-                self._accepted_at = dt_util.as_utc(parsed)
+            if accepted_at := data.get("last_valid_reading"):
+                self._accepted_at = datetime.fromisoformat(accepted_at)
             self._filter.set(float(last.native_value), self._accepted_at)
-            if (
-                isinstance(jump := data.get("jump"), (list, tuple))
-                and len(jump) == 2
-                and isinstance(jump[0], (int, float))
-                and isinstance(jump[1], str)
-                and (jump_at := dt_util.parse_datetime(jump[1]))
-            ):
-                self._filter.jump = float(jump[0]), dt_util.as_utc(jump_at)
+            if jump := data.get("jump"):
+                self._filter.jump = jump[0], datetime.fromisoformat(jump[1])
         if self.coordinator.confirmed_total is not None:
             self._accepted_at = now = dt_util.utcnow()
             # The photo in the dialog can be a while old
@@ -176,6 +167,10 @@ class MeterTotalSensor(MeterEntity, RestoreSensor):
             "last_capture": taken_at.isoformat(),
             "last_valid_reading": accepted_at.isoformat() if accepted_at else None,
         }
+        # A burst pipe can bring more water than the total accepts
+        totals = {"accepted": self._filter.value, "rejected_jump": reading.value}
+        if self.coordinator.on_total and (total := totals.get(status)) is not None:
+            self.coordinator.on_total(total, taken_at)
 
     def _clear_notice(self) -> None:
         if self._cancel_deadline:
