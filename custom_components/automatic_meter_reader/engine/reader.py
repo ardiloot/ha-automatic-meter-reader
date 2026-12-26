@@ -12,6 +12,7 @@ from .align import MIN_MATCH, Aligner
 from .geometry import (
     Corners,
     Crop,
+    Matrix,
     homography,
     rectified_layout,
     rotate_clockwise,
@@ -132,14 +133,25 @@ class Reader:
         self._layout = rectified_layout(calibration.corners, calibration.digits)
         self._aligner: Aligner | None = None
 
+    def _align(self, flat: Picture) -> tuple[Matrix, float]:
+        cal = self._calibration
+        if self._aligner is None:
+            reference = straighten(decode(cal.picture), cal.wide_angle)
+            self._aligner = Aligner(reference, cal.corners, self._layout)
+        return self._aligner.align(flat)
+
+    def find(self, flat: Picture) -> Corners | None:
+        """Return where the digits are now, or None if the camera moved too far."""
+        matrix, alignment = self._align(flat)
+        if alignment < MIN_MATCH:
+            return None
+        return to_corners(transform_points(matrix, self._layout.dst_quad))
+
     def read(self, data: bytes) -> Reading:
         """Capture-to-reading pipeline: lens correct, stabilize, single-warp, read."""
         cal = self._calibration
         flat = straighten(decode(data), cal.wide_angle)
-        if self._aligner is None:
-            reference = straighten(decode(cal.picture), cal.wide_angle)
-            self._aligner = Aligner(reference, cal.corners, self._layout)
-        matrix, alignment = self._aligner.align(flat)
+        matrix, alignment = self._align(flat)
         fallback = (
             _outline_fallback(flat, cal.corners, cal.rot90)
             if alignment < MIN_MATCH
@@ -159,7 +171,7 @@ class Reader:
 def _outline_fallback(flat: Picture, corners: Corners, rot90: int) -> Picture:
     """Show the full picture with the register during setup when alignment fails."""
     image = Image.fromarray(np.ascontiguousarray(flat))
-    ImageDraw.Draw(image).polygon(corners, outline=BLUE, width=4)
+    ImageDraw.Draw(image).polygon(corners, outline=BLUE, width=max(image.size) // 150)
     return rotate_clockwise(np.asarray(image), rot90)
 
 

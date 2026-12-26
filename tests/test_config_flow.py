@@ -7,7 +7,7 @@ from typing import Any
 from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient
-from conftest import MeterCamera
+from conftest import MeterCamera, restart
 from meters import METERS, photo
 import numpy as np
 from PIL import Image
@@ -22,6 +22,7 @@ from custom_components.automatic_meter_reader.meter_setup import MeterSetup
 from custom_components.automatic_meter_reader.panel import MeterSetupView
 from custom_components.automatic_meter_reader.store import async_load_calibration
 from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
     SOURCE_USER,
     ConfigEntryState,
     ConfigFlowResult,
@@ -476,6 +477,53 @@ async def test_reconfigure_needs_new_marks(
     assert opened["initial"] is None
     assert opened["unit"] == unit
     hass.config_entries.flow.async_abort(flow_id)
+
+
+async def test_repair_places_the_marks(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    hass_client: ClientSessionGenerator,
+) -> None:
+    """Test that a repair moves the old marks, and goes on from the new number."""
+    client = await hass_client()
+    original = await async_load_calibration(hass, meter.entry_id)
+    assert original is not None
+    hass.config_entries.async_update_entry(
+        meter,
+        data={**meter.data, "update_interval": 10},
+        options={"update_interval": 30, "max_increase_per_hour": 2},
+    )
+    await hass.async_block_till_done()
+    await restart(hass, meter, 1200)
+
+    async def reopen(picture: bytes) -> tuple[str, dict[str, Any]]:
+        camera.show(picture)
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_RECONFIGURE, "entry_id": meter.entry_id},
+            data=dict(meter.data),
+        )
+        assert result["type"] is FlowResultType.EXTERNAL_STEP
+        flow_id = result["flow_id"]
+        opened = await (await client.post(f"/api/{DOMAIN}/{flow_id}/open")).json()
+        return flow_id, opened["initial"]
+
+    flow_id, elsewhere = await reopen(photo("gas_dark"))
+    assert elsewhere["corners"] is None
+    assert elsewhere["crop"] == [0, 0, 1, 1]
+    hass.config_entries.flow.async_abort(flow_id)
+
+    lower = Image.fromarray(decode(photo("water_upright"))).rotate(0, translate=(0, 25))
+    flow_id, moved = await reopen(encode(np.asarray(lower)))
+    move = np.subtract(moved["corners"], original.corners).mean(axis=0)
+    assert move == pytest.approx([0, 25], abs=3)
+    await finish(hass, client, flow_id, moved)
+    assert meter.data["update_interval"] == 30
+    assert meter.options == {"max_increase_per_hour": 2}
+    total = hass.states.get("sensor.water_meter_total")
+    assert total is not None
+    assert float(total.state) == pytest.approx(955.629, abs=0.01)
 
 
 async def test_reconfigure_without_calibration(

@@ -60,6 +60,23 @@ for (const action of ["retake", "lens change"]) {
   });
 }
 
+test("old marks that still fit only need a check of the number", async () => {
+  globalThis.document = {};
+  globalThis.requestAnimationFrame = draw => draw();
+  const panel = markedPanel();
+  const { corners } = panel._st;
+  Object.assign(panel._st, { step: 1, corners: null });
+  panel._api = async action => action === "open"
+    ? { initial: { wide_angle: true, crop: [0, 0, 1, 1], digits: 8, decimals: 3, rot90: 270, fine_deg: 1.3, corners } } : clear;
+  panel._flow = "flow";
+  panel.hass = {};
+  await tick(5);
+  const { step, wideAngle, rot90, fineDeg } = panel._st;
+  assert.deepEqual({ step, wideAngle, rot90, fineDeg }, { step: 2, wideAngle: true, rot90: 270, fineDeg: 1.3 });
+  assert.match(panel.$("say").innerHTML, /tap <strong>Save/);
+  assert.equal(panel.$("btnSave").disabled, false);
+});
+
 test("only a clear reading can be saved, and the last wheel can be turning", async () => {
   const panel = markedPanel();
   for (const [reading, status, disabled] of [

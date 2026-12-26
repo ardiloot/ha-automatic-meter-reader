@@ -370,11 +370,13 @@ class MeterReaderPanel extends HTMLElement {
         st.wideAngle = init.wide_angle; st.rot90 = init.rot90; st.fineDeg = init.fine_deg;
         st.crop = { x: init.crop[0], y: init.crop[1], w: init.crop[2], h: init.crop[3] }; st.digits = init.digits; st.decimals = init.decimals;
         st.corners = init.corners;
+        // The marks still fit, so only the number has to be checked
+        if (st.corners) st.step = 2;
       }
       await this._loadImg(st.wideAngle, data.photo);
       this.$("globalBanner").classList.add("hidden");
       this._syncUI();
-      requestAnimationFrame(() => this._redraw());
+      requestAnimationFrame(() => this._queueRead());
     } catch (err) { this._err(err); }
   }
 

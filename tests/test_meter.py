@@ -18,6 +18,12 @@ from pytest_homeassistant.components.diagnostics import (
 from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.automatic_meter_reader.const import DOMAIN
+from homeassistant.components.repairs import (
+    DOMAIN as REPAIRS,
+    RepairsFlowResult,
+    repairs_flow_manager,
+)
+from homeassistant.components.repairs.models import RepairsFlowContext
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
@@ -26,6 +32,7 @@ from homeassistant.helpers import (
     entity_registry as er,
     issue_registry as ir,
 )
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 TOTAL = "sensor.water_meter_total"
@@ -127,11 +134,103 @@ async def test_not_read_for_a_day(
     notice = ir.async_get(hass).async_get_issue(*issue)
     assert notice is not None
     assert notice.translation_placeholders == {"meter": "Cellar"}
+    assert notice.data is not None
+    assert notice.data["status"] == ("no_photo" if offline else "rejected_alignment")
 
     camera.show(photo("water_upright"))
     await advance(minutes=11)
     assert state_of(hass, TOTAL).attributes["filter_status"] == "accepted"
     assert ir.async_get(hass).async_get_issue(*issue) is None
+
+
+async def test_one_bad_reading_a_day(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test that one bad reading is no problem, also when there is one per day."""
+    hass.config_entries.async_update_entry(meter, options={"update_interval": 1440})
+    await hass.async_block_till_done()
+    camera.show(photo("gas_dark"))
+    notices = []
+    for _ in range(3):
+        freezer.tick(timedelta(hours=25))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert state_of(hass, TOTAL).attributes["filter_status"].startswith("rejected")
+        issue = DOMAIN, f"unread_{meter.entry_id}"
+        notices.append(ir.async_get(hass).async_get_issue(*issue) is not None)
+    assert notices == [False, False, True]
+
+
+async def fix(
+    hass: HomeAssistant, meter: MockConfigEntry, *options: str
+) -> RepairsFlowResult:
+    """Open the notice of a meter, and select these options."""
+    assert await async_setup_component(hass, REPAIRS, {})
+    flows = repairs_flow_manager(hass)
+    context: RepairsFlowContext = {"issue_id": f"unread_{meter.entry_id}"}
+    result = await flows.async_init(DOMAIN, context=context)
+    for option in options:
+        result = await flows.async_configure(
+            result["flow_id"], {"next_step_id": option}
+        )
+    await hass.async_block_till_done()
+    return result
+
+
+@pytest.mark.parametrize("total", [950, 960.026])
+async def test_fix_unlikely_number(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+    total: float,
+) -> None:
+    """Test continuing from a number that is much higher or lower than the total."""
+    await restart(hass, meter, total)
+    camera.show(photo("water_upright") + b"another photo")
+    freezer.tick(timedelta(hours=25))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    result = await fix(hass, meter)
+    assert result["step_id"] == "unlikely"
+    shown = result["description_placeholders"]
+    assert shown is not None
+    assert (shown["reading"], shown["total"]) == ("955.629", f"{total:.3f}")
+    await fix(hass, meter, "accept")
+    assert state_of(hass, TOTAL).state == "955.629"
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "accepted"
+    assert not ir.async_get(hass).async_get_issue(DOMAIN, f"unread_{meter.entry_id}")
+
+
+async def test_fix_opens_other_dialogs(
+    hass: HomeAssistant,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test opening the options and the setup of a meter with unclear digits."""
+    freezer.tick(timedelta(hours=25))
+    coordinator = meter.runtime_data
+    coordinator.async_set_updated_data(
+        replace(coordinator.data, digits="00955777", confidences=[0.5] * 8)
+    )
+    assert (await fix(hass, meter))["step_id"] == "unclear"
+    flows = hass.config_entries
+    kind, flow_id = (await fix(hass, meter, "options"))["next_flow"]
+    assert (kind, flows.options.async_get(flow_id)["step_id"]) == (
+        "options_flow",
+        "init",
+    )
+    # The photo opens right away, without asking what is known already
+    kind, flow_id = (await fix(hass, meter, "mark"))["next_flow"]
+    assert (kind, flows.flow.async_get(flow_id)["step_id"]) == (
+        "config_flow",
+        "calibrate",
+    )
+    # Until the meter is read again
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"unread_{meter.entry_id}")
 
 
 async def test_overdue_at_startup(

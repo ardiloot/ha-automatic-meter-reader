@@ -19,9 +19,6 @@ from .engine.recognizer import READABLE
 DOMAIN: Final = "automatic_meter_reader"
 LOGGER = logging.getLogger(__package__)
 PLATFORMS: Final = [Platform.BUTTON, Platform.IMAGE, Platform.SENSOR]
-HELP_URL: Final = (
-    "https://github.com/ardiloot/ha-automatic-meter-reader#when-it-does-not-work"
-)
 
 # Meters turn slowly and every reading fires a flash, so there is no need to hurry.
 DEFAULT_UPDATE_INTERVAL: Final = 10  # minutes; 0 turns off automatic readings

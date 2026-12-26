@@ -115,7 +115,52 @@
   "issues": {
     "unread": {
       "title": "{meter} has not been read for a day",
-      "description": "No clear reading has been accepted for 24 hours.\n\nCheck **Picture** on the meter's device page. If the camera moved or the boxes no longer line up, select **Reconfigure** in the meter's menu to mark the numbers again.\n\nThis notice goes away after the next good reading."
+      "fix_flow": {
+        "step": {
+          "no_photo": {
+            "title": "The camera sends no new photo",
+            "description": "Check that **{camera}** has power and is connected to your network. It can also help to restart it.",
+            "menu_options": {
+              "read_again": "Try again",
+              "camera": "Choose another camera",
+              "ignore": "Ignore"
+            }
+          },
+          "not_found": {
+            "title": "The digits were not found",
+            "description": "Move the camera until the blue line is around the digits, and read again. Or leave it there, and mark the digits again. If the photo is dark or blurred, check the light and clean the lens.\n\n![The last photo]({picture})",
+            "menu_options": {
+              "read_again": "Read again",
+              "mark": "Mark the digits again",
+              "ignore": "Ignore"
+            }
+          },
+          "unclear": {
+            "title": "Some digits are unclear",
+            "description": "Clean the glass, improve the light, or focus the lens. If the red digits are right too, you can lower the minimum confidence.\n\n![The last photo]({picture})",
+            "menu_options": {
+              "read_again": "Read again",
+              "options": "Change the minimum confidence",
+              "mark": "Mark the digits again",
+              "ignore": "Ignore"
+            }
+          },
+          "unlikely": {
+            "title": "Is this number right?",
+            "description": "The meter seems to show **{reading} {unit}**, but the last total was **{total} {unit}**. If the number is wrong, clean the glass or improve the light.\n\n![The last photo]({picture})",
+            "menu_options": {
+              "accept": "Yes, continue from this number",
+              "read_again": "No, read again",
+              "mark": "Mark the digits again",
+              "ignore": "Ignore"
+            }
+          }
+        },
+        "abort": {
+          "opened": "Continue in the next window.",
+          "ignored": "Ignored until the meter has been read again."
+        }
+      }
     }
   }
 }

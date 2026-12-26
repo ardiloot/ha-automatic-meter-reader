@@ -21,7 +21,6 @@ from .const import (
     CONF_MAX_INCREASE_PER_HOUR,
     CONF_METER_TYPE,
     DOMAIN,
-    HELP_URL,
     LOGGER,
     METER_TYPES,
     UNREAD_LIMIT,
@@ -95,6 +94,8 @@ class MeterTotalSensor(MeterEntity, RestoreSensor):
             decimals=decimals,
         )
         self._accepted_at: datetime | None = None
+        self._status = "no_photo"
+        self._issue_id = f"unread_{entry.entry_id}"
         self._cancel_deadline: CALLBACK_TYPE | None = None
 
     @property
@@ -112,7 +113,7 @@ class MeterTotalSensor(MeterEntity, RestoreSensor):
     async def async_added_to_hass(self) -> None:
         """Continue from the last total, or from what was confirmed in the dialog."""
         await super().async_added_to_hass()
-        self.async_on_remove(self._cancel_notice)
+        self.async_on_remove(self._clear_notice)
         extra = await self.async_get_last_extra_data()
         data = extra.as_dict() if extra else {}
         last = SensorExtraStoredData.from_dict(data)
@@ -157,14 +158,13 @@ class MeterTotalSensor(MeterEntity, RestoreSensor):
         """Take over the last reading, or keep the total when it cannot be right."""
         reading, taken_at = self.coordinator.data_or_none, self.coordinator.taken_at
         if not self.coordinator.last_update_success or not reading or not taken_at:
-            self._update_notice(False)
+            self._update_notice("no_photo")
             return
         status = self._filter.evaluate(reading, taken_at)
-        accepted = status == "accepted"
-        if accepted:
+        if status == "accepted":
             self._accepted_at = taken_at
         LOGGER.debug("%s: read %s, %s", self.coordinator.name, reading.text, status)
-        self._update_notice(accepted)
+        self._update_notice(status)
         accepted_at = self._accepted_at
         self._attr_native_value = self._filter.value
         self._attr_extra_state_attributes = {
@@ -175,27 +175,29 @@ class MeterTotalSensor(MeterEntity, RestoreSensor):
             "last_valid_reading": accepted_at.isoformat() if accepted_at else None,
         }
 
-    def _cancel_notice(self) -> None:
+    def _clear_notice(self) -> None:
         if self._cancel_deadline:
             self._cancel_deadline()
             self._cancel_deadline = None
+        ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
 
-    def _update_notice(self, accepted: bool) -> None:
-        entry = self.coordinator.config_entry
+    def _update_notice(self, status: str) -> None:
+        self._status = status
+        interval = self.coordinator.update_interval
         if (
-            accepted
-            or self.coordinator.update_interval is None
-            or entry.pref_disable_polling
+            status == "accepted"
+            or interval is None
+            or self.coordinator.config_entry.pref_disable_polling
         ):
-            self._cancel_notice()
-            ir.async_delete_issue(self.hass, DOMAIN, f"unread_{entry.entry_id}")
+            self._clear_notice()
+            return
+        now = dt_util.utcnow()
+        # One bad reading is no problem, also when there is only one per day
+        deadline = (self._accepted_at or now) + max(UNREAD_LIMIT, 2.5 * interval)
+        if deadline <= now:
+            self._notify_unread(now)
         elif not self._cancel_deadline:
             # Consecutive camera failures do not trigger coordinator listeners.
-            now = dt_util.utcnow()
-            deadline = (self._accepted_at or now) + UNREAD_LIMIT
-            if deadline <= now:
-                self._notify_unread(now)
-                return
             self._cancel_deadline = async_track_point_in_utc_time(
                 self.hass, self._notify_unread, deadline
             )
@@ -208,10 +210,14 @@ class MeterTotalSensor(MeterEntity, RestoreSensor):
         ir.async_create_issue(
             self.hass,
             DOMAIN,
-            f"unread_{entry.entry_id}",
+            self._issue_id,
             config_entry_id=entry.entry_id,
-            is_fixable=False,
-            learn_more_url=HELP_URL,
+            data={
+                "entry_id": entry.entry_id,
+                "status": self._status,
+                "total": self._filter.value,
+            },
+            is_fixable=True,
             severity=ir.IssueSeverity.WARNING,
             translation_key="unread",
             translation_placeholders={"meter": renamed or entry.title},
