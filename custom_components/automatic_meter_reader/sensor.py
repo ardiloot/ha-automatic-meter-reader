@@ -160,7 +160,9 @@ class MeterTotalSensor(MeterEntity, RestoreSensor):
         if not self.coordinator.last_update_success or not reading or not taken_at:
             self._update_notice("no_photo")
             return
-        status = self._filter.evaluate(reading, taken_at)
+        status = "rejected_photo"
+        if self.coordinator.new_photo:
+            status = self._filter.evaluate(reading, taken_at)
         if status == "accepted":
             self._accepted_at = taken_at
         LOGGER.debug("%s: read %s, %s", self.coordinator.name, reading.text, status)

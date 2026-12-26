@@ -1,5 +1,6 @@
 """Tests for a meter that was added."""
 
+from base64 import b64decode
 from dataclasses import replace
 from datetime import timedelta
 import os
@@ -18,6 +19,7 @@ from pytest_homeassistant.components.diagnostics import (
 from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.automatic_meter_reader.const import DOMAIN
+from custom_components.automatic_meter_reader.engine.picture import decode
 from homeassistant.components.repairs import (
     DOMAIN as REPAIRS,
     RepairsFlowResult,
@@ -77,6 +79,10 @@ async def test_camera_offline(
     camera.show(photo("water_upright"))
     assert await next_reading() == "955.629"
     assert state_of(hass, TOTAL).attributes["filter_status"] == "accepted"
+    # A damaged photo now and then is not an outage
+    camera.show(photo("water_upright")[:20000])
+    assert await next_reading() == "955.629"
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_photo"
 
 
 async def test_gas_meter_in_winter(
@@ -135,7 +141,7 @@ async def test_not_read_for_a_day(
     assert notice is not None
     assert notice.translation_placeholders == {"meter": "Cellar"}
     assert notice.data is not None
-    assert notice.data["status"] == ("no_photo" if offline else "rejected_alignment")
+    assert notice.data["status"] == ("no_photo" if offline else "rejected_photo")
 
     camera.show(photo("water_upright"))
     await advance(minutes=11)
@@ -178,6 +184,42 @@ async def fix(
         )
     await hass.async_block_till_done()
     return result
+
+
+async def test_fix_repeated_photo(
+    hass: HomeAssistant,
+    camera: MeterCamera,
+    meter: MockConfigEntry,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test a camera that is offline, but repeats its last photo."""
+    freezer.tick(timedelta(hours=25))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert state_of(hass, TOTAL).state == "955.629"
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_photo"
+    assert (await fix(hass, meter))["step_id"] == "no_photo"
+    assert (await fix(hass, meter, "read_again"))["step_id"] == "no_photo"
+    await fix(hass, meter, "ignore")
+    await hass.services.async_call("button", "press", READ_NOW, blocking=True)
+    notice = ir.async_get(hass).async_get_issue(DOMAIN, f"unread_{meter.entry_id}")
+    assert notice is not None
+    assert notice.dismissed_version
+    _, flow_id = (await fix(hass, meter, "camera"))["next_flow"]
+    assert hass.config_entries.flow.async_get(flow_id)["step_id"] == "reconfigure"
+
+    # The camera is back, but it looks at something else
+    camera.show(photo("gas_dark"))
+    result = await fix(hass, meter, "read_again")
+    assert result["step_id"] == "not_found"
+    shown = result["description_placeholders"]
+    assert shown is not None
+    # Small enough to leave room for the actions below it
+    assert len(decode(b64decode(shown["picture"].partition(",")[2]))) == 360
+    camera.show(photo("water_upright"))
+    assert (await fix(hass, meter, "read_again"))["type"] == "create_entry"
+    assert state_of(hass, TOTAL).attributes["filter_status"] == "accepted"
+    assert not ir.async_get(hass).async_get_issue(DOMAIN, f"unread_{meter.entry_id}")
 
 
 @pytest.mark.parametrize("total", [950, 960.026])
@@ -308,6 +350,8 @@ async def test_save_photos(
     camera.show(photo("gas_dark"))
     await hass.services.async_call("button", "press", READ_NOW, blocking=True)
     assert state_of(hass, TOTAL).attributes["filter_status"] == "rejected_alignment"
+    freezer.tick(timedelta(hours=1))  # The camera repeats its photo
+    await hass.services.async_call("button", "press", READ_NOW, blocking=True)
     photos = {
         "water_meter_20270301_120000.jpg": photo("water_upright"),
         "water_meter_20270301_180000.jpg": photo("gas_dark"),
@@ -319,7 +363,8 @@ async def test_save_photos(
     with ZipFile(f"{day}.zip", "w") as archive:
         archive.write(day / "water_meter_20270301_120000.jpg", min(photos))
     os.utime(day / max(photos), (0, 0))  # Without a clock, it is 1970
-    freezer.tick(timedelta(hours=12))
+    freezer.tick(timedelta(hours=11))
+    camera.show(photo("water_upright"))
     await hass.services.async_call("button", "press", READ_NOW, blocking=True)
     assert {file.name for file in folder.iterdir()} == {
         "water_meter_20270301.zip",

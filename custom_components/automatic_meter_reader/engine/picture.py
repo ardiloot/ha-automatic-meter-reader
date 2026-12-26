@@ -25,16 +25,16 @@ def lens_params() -> dict[str, Any]:
 
 def decode(data: bytes) -> Picture:
     """Return a picture from the camera as RGB."""
-    # Some cameras add their own data after the end of the picture
-    if data[:2] == b"\xff\xd8" and data.rfind(b"\xff\xd9") < data.rfind(b"\xff\xda"):
-        # Pillow can fill missing data with gray, which can look like digits
-        raise ValueError("The picture is incomplete")
+    if data[:2] == b"\xff\xd8" and data.count(b"\xff\xda") == 1:
+        # A photo that lost data on the way is torn, and can show wrong digits. Pillow
+        # only notices it without the end marker, and reads a few bytes ahead.
+        data = data[: data.rfind(b"\xff\xd9")] + b"\xff\0" * 8
     try:
         with Image.open(io.BytesIO(data)) as image:
             # Browsers also turn a photo that was stored sideways
             return np.asarray(ImageOps.exif_transpose(image).convert("RGB"))
     except OSError as err:
-        raise ValueError("The camera did not send a picture") from err
+        raise ValueError("The camera did not send a complete picture") from err
 
 
 def encode(picture: Picture, quality: int = 85) -> bytes:

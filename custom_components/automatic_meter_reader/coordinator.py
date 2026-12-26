@@ -37,6 +37,8 @@ class AutomaticMeterReaderCoordinator(DataUpdateCoordinator[Reading]):
 
     config_entry: AutomaticMeterReaderConfigEntry
     taken_at: datetime | None = None
+    new_photo = True
+    _last_photo: bytes | None = None
 
     def __init__(
         self,
@@ -81,7 +83,10 @@ class AutomaticMeterReaderCoordinator(DataUpdateCoordinator[Reading]):
                 retry_after=retry_after,
             ) from err
         taken_at = dt_util.utcnow()
-        if self._photos:
+        # Some cameras repeat their last photo while they are offline
+        self.new_photo = image.content != self._last_photo
+        self._last_photo = image.content
+        if self._photos and self.new_photo:
             try:
                 await self.hass.async_add_executor_job(
                     save_photo, self._photos, image.content, dt_util.as_local(taken_at)
@@ -94,6 +99,10 @@ class AutomaticMeterReaderCoordinator(DataUpdateCoordinator[Reading]):
                 self._reader.read, image.content
             )
         except (OSError, ValueError) as err:
+            if self.last_update_success and self.data_or_none:
+                # A photo is damaged now and then, that is not an outage
+                self.new_photo = False
+                return self.data
             raise UpdateFailed(
                 translation_domain=DOMAIN,
                 translation_key="reading_failed",

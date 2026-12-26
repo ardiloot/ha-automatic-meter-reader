@@ -380,10 +380,14 @@ def test_later_photo() -> None:
 
 
 def test_incomplete_picture() -> None:
-    """Test that a truncated JPEG is rejected, but not one with extra data."""
-    with pytest.raises(ValueError, match="incomplete"):
-        decode(photo("water_upright")[:20000])
-    assert decode(photo("water_upright") + b"\0SEFT").shape == (600, 800, 3)
+    """Test that a JPEG with missing data is rejected, but not one with extra data."""
+    whole, progressive = photo("water_upright"), io.BytesIO()
+    for broken in (whole[:20000], whole[:20000] + whole[20500:]):
+        with pytest.raises(ValueError, match="complete"):
+            decode(broken)
+    assert decode(whole + b"\0SEFT").shape == (600, 800, 3)
+    Image.new("RGB", (80, 60)).save(progressive, "JPEG", progressive=True)
+    assert decode(progressive.getvalue()).shape == (60, 80, 3)
 
 
 def test_photo_stored_sideways() -> None:
