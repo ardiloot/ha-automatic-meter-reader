@@ -17,6 +17,10 @@ Point a camera at your water, gas, or electricity meter, and Home Assistant read
 
 No camera yet? An ESP32-CAM (AI-Thinker) also works in the dark, because it turns on its flash for every photo. Install [meter-camera.yaml](esphome/meter-camera.yaml) on it with [ESPHome](https://esphome.io), and add it to Home Assistant. Turn the lens slightly counterclockwise to focus on something close, and lower **Flash brightness** if there is glare.
 
+If you have a 3D printer, you can print one of these [holders](holders/README.md). They keep the camera so close to the meter that it needs a **120° lens**, because the usual one is too narrow.
+
+<a href="holders/README.md"><img src="holders/ring.png" width="32%" alt="A ring around a water meter holds a camera with a 120° lens above the digits."></a> <a href="holders/README.md"><img src="holders/ring-mirror.png" width="32%" alt="A ring on a water meter holds a camera with a 120° lens beside the digits, and a mirror above them."></a> <a href="holders/README.md"><img src="holders/frame-mirror.png" width="32%" alt="A frame on a gas meter holds a camera with a 120° lens on one side, and a mirror on the other."></a>
+
 ## Install
 
 [![Open this repository in the Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=ardiloot&repository=ha-automatic-meter-reader&category=integration)
