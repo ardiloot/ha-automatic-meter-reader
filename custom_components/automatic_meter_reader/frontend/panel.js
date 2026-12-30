@@ -1085,7 +1085,11 @@ class MeterReaderPanel extends HTMLElement {
     };
     c.onpointercancel = (e) => { this._ptrs.delete(e.pointerId); this._pinch = this._d2 = null; this._draw2(); };
     c.onpointerleave = () => { this._hover = null; if (st.p1) this._draw2(); };
-    c.addEventListener("wheel", (e) => { e.preventDefault(); this._setZoom(v.z * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }, { passive: false });
+    c.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      if (e.deltaY === 0) return;
+      this._setZoom(v.z * (e.deltaY < 0 ? 1.15 : 1 / 1.15));
+    }, { passive: false });
   }
 }
 
