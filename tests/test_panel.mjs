@@ -15,7 +15,8 @@ globalThis.HTMLElement = class {
       getElementById: id => elements[id] ??= {
         classList: { add() {}, remove() {}, toggle() {} },
         setAttribute(k, v) { this[k] = v; },
-        getContext() {}, addEventListener() {}, setPointerCapture() {},
+        getContext() {}, setPointerCapture() {},
+        addEventListener(type, handler) { this["on" + type] = handler; },
         getBoundingClientRect: () => ({ left: 0, top: 0 }),
       },
     };
@@ -327,6 +328,18 @@ test("the nearest corner is grabbed in free-corner mode, also when they are clos
   panel.$("btnClear").onclick();
   assert.equal(panel._st.freeCorners, false);
   clearTimeout(panel._recTimer);
+});
+
+test("horizontal scrolling leaves the zoom unchanged", () => {
+  const panel = markedPanel(), canvas = panel.$("s2Canvas");
+  const wheel = (deltaX, deltaY) => canvas.onwheel({ deltaX, deltaY, preventDefault() {} });
+  wheel(0, -1);
+  const zoom = panel._st.zoom.z;
+  assert.ok(zoom > 1);
+  wheel(10, 0);
+  assert.equal(panel._st.zoom.z, zoom);
+  wheel(0, 1);
+  assert.ok(panel._st.zoom.z < zoom);
 });
 
 test("a second tap right next to the first one is ignored when zoomed in", () => {
